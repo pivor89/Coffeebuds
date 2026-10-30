@@ -51,7 +51,7 @@ test('no city names in the footer; launch cities only in the landing hero', () =
 });
 
 test('landing: new headline, founding-member pitch, no duplicate peek button or install link on sign-up', () => {
-  assert.match(app, /Swap skills with locals<br><em>over coffee — free\.<\/em>/);
+  assert.match(app, /Swap skills with locals<br><em>over coffee\.<\/em>/);
   assert.match(app, /Be a founding member/);
   assert.doesNotMatch(app, /peek-btn/); assert.doesNotMatch(app, /hero-peek/);
   assert.match(app, /\$\{isUp \? '' : `<p class="small muted install-row"/);
@@ -76,5 +76,5 @@ test('sign-up: busy guard, safe error render, pending invite kept, instant first
 });
 
 test('service worker version bumped', () => {
-  assert.match(read('public/sw.js'), /const VERSION = 'v1\.4\.0'/);
+  assert.match(read('public/sw.js'), /const VERSION = 'v1\.4\.1'/);
 });
