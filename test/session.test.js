@@ -115,3 +115,58 @@ test('service worker never handles non-GET or /api requests from cache', () => {
   assert.match(sw, /if \(req\.method !== 'GET'\) return;/);
   assert.match(sw, /pathname\.startsWith\('\/api'\)\) \{\s*\/\/ Network only/);
 });
+
+// ---------- Installed app vs website: separate login cookies ----------
+const APP = { ...H, 'X-CB-Mode': 'app' };
+const appCookie = (r) => r.headers.getSetCookie().find((c) => c.startsWith('cb.app='));
+const meWith = (headers, cookie) => fetch(base + '/api/me', { headers: { ...headers, Cookie: cookie } });
+
+test('app login uses its own persistent cb.app cookie and never authenticates a website tab', async () => {
+  const e = email();
+  const r = await fetch(base + '/api/signup', { method: 'POST', headers: APP, body: JSON.stringify({ email: e, password: 'password123', name: 'App', remember: true }) });
+  assert.equal(r.status, 201);
+  assert.equal(sidCookie(r), undefined, 'no website cookie from an app login');
+  const c = appCookie(r); assert.ok(c, 'cb.app set'); assertPersistent14d(c);
+  const inApp = await meWith(APP, pair(c)); assert.equal(inApp.status, 200);
+  const j = await inApp.json(); assert.equal(j.via, 'app'); assert.equal(j.remember, true);
+  // Same cookie jar in a browser tab (no X-CB-Mode: app): not signed in.
+  assert.equal((await meWith(H, pair(c))).status, 401, 'browser tab ignores the app cookie');
+  // App login with remember omitted still persists.
+  const l = await fetch(base + '/api/login', { method: 'POST', headers: APP, body: JSON.stringify({ email: e, password: 'password123' }) });
+  assertPersistent14d(appCookie(l));
+});
+
+test('website session records via=web; browser logout does not end the app session', async () => {
+  const e = email();
+  assert.equal((await post('/api/signup', { email: e, password: 'password123', name: 'Both' })).status, 201);
+  const w = await post('/api/login', { email: e, password: 'password123', remember: true });
+  const wc = pair(sidCookie(w));
+  assert.equal((await (await meWith(H, wc)).json()).via, 'web');
+  const a = await fetch(base + '/api/login', { method: 'POST', headers: APP, body: JSON.stringify({ email: e, password: 'password123', remember: true }) });
+  const ac = pair(appCookie(a));
+  const both = `${wc}; ${ac}`;
+  assert.equal((await post('/api/logout', {}, both)).status, 200, 'website logout');
+  assert.equal((await meWith(H, both)).status, 401, 'website signed out');
+  assert.equal((await meWith(APP, both)).status, 200, 'app still signed in');
+});
+
+test('website tab treats app-made or legacy sessions as tab-only', () => {
+  const src = app.match(/function webRemembered\(u\) \{[^\n]*\}/)[0];
+  const ctx = {}; vm.runInNewContext(src + '\nthis.w = webRemembered;', ctx);
+  assert.equal(ctx.w({ remember: true, via: 'web' }), true);
+  assert.equal(ctx.w({ remember: true, via: 'app' }), false);
+  assert.equal(ctx.w({ remember: true, via: null }), false, 'legacy session without via');
+  assert.equal(ctx.w({ remember: false, via: 'web' }), false);
+  assert.match(app, /remember: webRemembered\(me\)/);
+  assert.match(app, /'X-CB-Mode': surface\(\)/);
+});
+
+test('robots.txt is plain text; funnel beacons accepted and validated', async () => {
+  const r = await fetch(base + '/robots.txt');
+  assert.equal(r.status, 200); assert.match(r.headers.get('content-type'), /text\/plain/);
+  assert.match(await r.text(), /^User-agent: \*\nAllow: \//);
+  const t = (event, h = H) => fetch(base + '/api/track', { method: 'POST', headers: { ...h, 'User-Agent': 'Mozilla/5.0 Test' }, body: JSON.stringify({ event }) });
+  assert.equal((await t('signup_view')).status, 204);
+  assert.equal((await t('nope')).status, 400);
+  assert.equal((await fetch(base + '/api/track', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"event":"signup_view"}' })).status, 403, 'CSRF header required');
+});

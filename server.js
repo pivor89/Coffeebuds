@@ -51,8 +51,24 @@ app.use('/api', (req, res, next) => {
   if (req.get('x-requested-with') !== 'CoffeeBuds' || !originOk) return res.status(403).json({ error: 'Request blocked (CSRF check failed). Refresh and try again.' });
   next();
 });
-let sessionMw;
-app.use((req, res, next) => sessionMw(req, res, next));
+// Two separate login cookies on the same origin:
+//  - cb.sid: the website (browser tab). Session-only cookie unless "Keep me signed in" was ticked on the website.
+//  - cb.app: the installed home-screen app (client sends X-CB-Mode: app). Always persistent (14 days).
+// A website tab never reads cb.app, so an app login can't silently sign in the browser (some phones share cookies
+// between the installed app and the browser), and signing a browser tab out never logs the app out.
+let sessionWeb, sessionApp;
+const hasCookie = (req, name) => new RegExp('(?:^|;\\s*)' + name.replace('.', '\\.') + '=').test(req.get('cookie') || '');
+function sessionKind(req) {
+  if (req.path.startsWith('/api')) {
+    if (req.get('x-cb-mode') !== 'app') return 'web';
+    // Older app logins (before cb.app existed) live in cb.sid; keep them working in the app until the next app login.
+    if (!hasCookie(req, 'cb.app') && hasCookie(req, 'cb.sid') && !/^\/api\/(signup|login)$/.test(req.path)) return 'web';
+    return 'app';
+  }
+  // Page navigations (only /admin uses the session) can't carry headers: prefer the website cookie, else the app's.
+  return !hasCookie(req, 'cb.sid') && hasCookie(req, 'cb.app') ? 'app' : 'web';
+}
+app.use((req, res, next) => { req.sessionKind = sessionKind(req); return (req.sessionKind === 'app' ? sessionApp : sessionWeb)(req, res, next); });
 const sessionOpts = {
   secret: process.env.SESSION_SECRET || 'dev-secret-change-me', resave: false, saveUninitialized: false,
   proxy: true, name: 'cb.sid',
@@ -63,11 +79,14 @@ const sessionOpts = {
 };
 const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 14; // server-side session lifetime (unchanged: 14 days)
 // Start a fresh authenticated session; persistent cookie only when the client asked to stay signed in.
+// `via` records where the login happened: 'web' (browser tab) or 'app' (installed app). Only a website login with
+// remember=true may survive closing the tab; the client treats every other session in a browser tab as tab-only.
 function startSession(req, res, userId, payload, status = 200) {
-  const remember = req.body?.remember === true;
+  const via = req.sessionKind === 'app' ? 'app' : 'web';
+  const remember = via === 'app' || req.body?.remember === true; // the installed app always stays signed in
   req.session.regenerate((err) => {
     if (err) return bad(res, 'Session error.', 500);
-    req.session.userId = userId; req.session.remember = remember;
+    req.session.userId = userId; req.session.remember = remember; req.session.via = via;
     req.session.cookie.maxAge = remember ? SESSION_TTL_MS : null; // null => no Max-Age/Expires (session cookie)
     res.status(status).json(payload);
   });
@@ -99,6 +118,11 @@ app.get('/img/:imgId', async (req, res) => {
   res.set({ 'Content-Type': row.mime, 'Cache-Control': 'public, max-age=31536000, immutable', 'Content-Disposition': 'inline', 'Cross-Origin-Resource-Policy': 'same-origin' });
   res.send(Buffer.from(row.data));
 });
+const SITE = process.env.SITE_URL || 'https://coffeebuds.org';
+app.get('/robots.txt', (req, res) => res.type('text/plain').set('Cache-Control', 'public, max-age=86400')
+  .send(`User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /admin\n\nSitemap: ${SITE}/sitemap.xml\n`));
+app.get('/sitemap.xml', (req, res) => res.type('application/xml').set('Cache-Control', 'public, max-age=86400')
+  .send(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>${SITE}/</loc></url></urlset>\n`));
 app.use(stats.middleware);
 app.use(express.static(path.join(__dirname, 'public')));
 
@@ -171,8 +195,8 @@ app.post('/api/login', loginLimiter, async (req, res) => {
   const payload = await userPayload(u.id);
   startSession(req, res, u.id, payload);
 });
-app.post('/api/logout', (req, res) => req.session.destroy(() => { res.clearCookie('cb.sid', { path: '/' }); res.json({ ok: true }); }));
-app.get('/api/me', auth, async (req, res) => res.json({ ...(await userPayload(req.session.userId)), remember: !!req.session.remember }));
+app.post('/api/logout', (req, res) => req.session.destroy(() => { res.clearCookie(req.sessionKind === 'app' ? 'cb.app' : 'cb.sid', { path: '/' }); res.json({ ok: true }); }));
+app.get('/api/me', auth, async (req, res) => res.json({ ...(await userPayload(req.session.userId)), remember: !!req.session.remember, via: req.session.via || null }));
 
 // ---------- Profile ----------
 app.put('/api/profile', auth, async (req, res) => {
@@ -600,6 +624,12 @@ app.get('/api/public/peek', peekLimiter, async (req, res) => {
   catch (e) { console.error('peek:', e.message); bad(res, 'Preview is unavailable right now.', 503); }
 });
 app.get('/api/stats', stats.handler);
+// Sign-up funnel beacons from the landing page (counts only; no cookies, ids or personal data stored).
+const trackLimiter = limiter(1, 30, 'Too many requests.');
+app.post('/api/track', trackLimiter, async (req, res) => {
+  const ok = await stats.recordEvent(req.body?.event, req.get('user-agent')).catch((e) => { console.error('track:', e.message); return false; });
+  res.status(ok ? 204 : 400).end();
+});
 app.use('/api', (req, res) => bad(res, 'Not found', 404));
 app.get(/^(?!\/api).*/, (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
 // eslint-disable-next-line no-unused-vars
@@ -613,7 +643,9 @@ app.use((err, req, res, next) => {
   await db.init();
   await stats.init();
   console.log(`Database: ${db.isPg ? 'Postgres (DATABASE_URL)' : 'SQLite (sql.js) at ' + (process.env.DB_PATH || 'data/coffeebuds.sqlite')}`);
-  sessionMw = session({ ...sessionOpts, store: await require('./src/sessionStore').createStore({ ttlMs: SESSION_TTL_MS }) });
+  const store = await require('./src/sessionStore').createStore({ ttlMs: SESSION_TTL_MS });
+  sessionWeb = session({ ...sessionOpts, store });
+  sessionApp = session({ ...sessionOpts, name: 'cb.app', store });
   if (PROD) await removeDemoAccounts();
   else if (await seed()) console.log('Seeded local demo data (dev only).');
   await coarsenHomeLocations();

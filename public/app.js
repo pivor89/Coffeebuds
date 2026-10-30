@@ -3,15 +3,18 @@ const app = $('#app');
 let me = null;
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+// X-CB-Mode tells the server which login this is: the installed app keeps its own persistent cookie (cb.app); a website tab
+// only ever uses cb.sid, so an app login can never silently sign in the browser.
+const surface = () => (isStandalone() ? 'app' : 'web');
 async function api(path, opts = {}) {
-  const r = await fetch('/api' + path, { method: opts.method || 'GET', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'CoffeeBuds' }, body: opts.body ? JSON.stringify(opts.body) : undefined });
+  const r = await fetch('/api' + path, { method: opts.method || 'GET', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'CoffeeBuds', 'X-CB-Mode': surface() }, body: opts.body ? JSON.stringify(opts.body) : undefined });
   const data = await r.json().catch(() => ({}));
   if (!r.ok) { const e = new Error(data.error || 'Something went wrong.'); e.status = r.status; throw e; }
   return data;
 }
 // Upload raw image bytes (already resized/compressed on the device).
 async function upload(path, blob, method = 'POST') {
-  const r = await fetch('/api' + path, { method, headers: { 'Content-Type': blob.type || 'application/octet-stream', 'X-Requested-With': 'CoffeeBuds' }, body: blob });
+  const r = await fetch('/api' + path, { method, headers: { 'Content-Type': blob.type || 'application/octet-stream', 'X-Requested-With': 'CoffeeBuds', 'X-CB-Mode': surface() }, body: blob });
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(data.error || 'Upload failed.');
   return data;
@@ -89,6 +92,9 @@ function tabAlive() { try { return sessionStorage.getItem(ALIVE_KEY) === '1'; } 
 function clearTabAlive() { try { sessionStorage.removeItem(ALIVE_KEY); } catch {} }
 // Pure decision used at startup (and in tests): log out only a non-remembered session in a browser tab that never logged in.
 function shouldForceLogout({ hasSession, remember, standalone, alive }) { return !!hasSession && !remember && !standalone && !alive; }
+// Only a website login with "Keep me signed in" ticked survives closing the tab. Sessions made by the installed app
+// (or older sessions with no record of how they were made) count as not remembered in a browser tab.
+function webRemembered(u) { return !!u?.remember && u?.via === 'web'; }
 // A new tab opened while another CoffeeBuds tab is still open (e.g. from a link) inherits that tab's live login.
 const tabChannel = (() => { try { return new BroadcastChannel('cb_tabs'); } catch { return null; } })();
 if (tabChannel) tabChannel.onmessage = (e) => { if (e.data === 'ping' && tabAlive()) tabChannel.postMessage('pong'); };
@@ -105,8 +111,10 @@ let startupChecked = false;
 async function enforceSignOutOnClose() {
   startupChecked = true;
   if (isStandalone() || tabAlive()) return false;
-  try { me = await api('/me'); } catch { me = null; }
-  if (!shouldForceLogout({ hasSession: !!me, remember: !!me?.remember, standalone: false, alive: false })) { if (me) markTabAlive(); return false; }
+  let u = null; try { u = await api('/me'); } catch { u = null; }
+  if (tabAlive()) return false; // signed in by the form on this tab while we were checking
+  me = u;
+  if (!shouldForceLogout({ hasSession: !!me, remember: webRemembered(me), standalone: false, alive: false })) { if (me) markTabAlive(); return false; }
   if (await anotherTabAlive()) { markTabAlive(); return false; }
   await api('/logout', { method: 'POST' }).catch(() => {}); me = null; setBadge(0);
   return true;
@@ -116,10 +124,40 @@ async function enforceSignOutOnClose() {
 // Views a logged-out visitor may open. Logged-in members visiting any of them go to #/inbox.
 const PUBLIC_ROUTES = ['login', 'signup', 'peek'];
 const routes = { login: authView('login'), signup: authView('signup'), peek: peekView, inbox, wall, admin: adminView, new: newMeetup, meetups, profile, notifications, invite: inviteDetail };
+// Logged-out landing that can be drawn before any API call: an explicit #/signup or #/login, or a first-time device on the
+// default route. Returns the view name to draw immediately, or null when we must check the session first.
+function instantAuthView(name) {
+  if (location.pathname === '/admin') return null;
+  if (name === 'signup' || name === 'login') return name;
+  if ((!location.hash || location.hash === '#/' || location.hash === '#/inbox') && defaultAuthRoute() === 'signup') return 'signup';
+  return null;
+}
+// Draw one view (shared by the normal router and the instant first paint).
+async function paint(name, arg) {
+  $('#topbar').hidden = !me; $('#adminLink').hidden = !me?.is_admin; app.className = me ? 'container' : '';
+  document.body.className = 'page-' + (routes[name] ? name : 'inbox');
+  document.querySelectorAll('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === name));
+  app.innerHTML = '<p class="muted">Brewing…</p>';
+  try { await (routes[name] || inbox)(arg); app.firstElementChild?.classList.add('view-enter'); } catch (e) { app.innerHTML = `<div class="error">${esc(e.message)}</div>`; }
+}
 async function router() {
   // /admin is a real server path (only served to admins); every other view is a hash route on /.
   if (location.pathname === '/admin' && location.hash && location.hash !== '#/admin') return location.replace('/' + location.hash);
   const [, name = location.pathname === '/admin' ? 'admin' : 'inbox', arg] = location.hash.split('/');
+  // First paint: show the sign-up / log-in view right away (no waiting on a sleeping server), then check the session
+  // in the background and switch to the member view if this browser is already signed in.
+  const instant = !startupChecked && !me ? instantAuthView(name) : null;
+  if (instant) {
+    startupChecked = true;
+    if (location.hash !== '#/' + instant) history.replaceState(null, '', location.pathname + location.search + '#/' + instant);
+    await paint(instant);
+    (async () => {
+      if (await enforceSignOutOnClose()) return; // a session that must not outlive the tab was signed out; stay on this view
+      if (!me && (isStandalone() || tabAlive())) await refreshMe();
+      if (me && PUBLIC_ROUTES.includes(location.hash.split('/')[1] || '')) { setBadge(me.unread); markReturning(); location.hash = '#/inbox'; }
+    })().catch(() => {});
+    return;
+  }
   if (!startupChecked && await enforceSignOutOnClose()) {
     if (!PUBLIC_ROUTES.includes(name) && location.hash && location.hash !== '#/' && location.hash !== '#/inbox') { try { sessionStorage.setItem('cb_next', location.hash); } catch {} }
     if (name !== 'peek' && location.hash !== '#/login') return (location.hash = '#/login');
@@ -132,11 +170,7 @@ async function router() {
     return (location.hash = '#/' + defaultAuthRoute());
   }
   if (me && PUBLIC_ROUTES.includes(name)) return (location.hash = '#/inbox');
-  $('#topbar').hidden = !me; $('#adminLink').hidden = !me?.is_admin; app.className = me ? 'container' : '';
-  document.body.className = 'page-' + (routes[name] ? name : 'inbox');
-  document.querySelectorAll('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === name));
-  app.innerHTML = '<p class="muted">Brewing…</p>';
-  try { await (routes[name] || inbox)(arg); app.firstElementChild?.classList.add('view-enter'); } catch (e) { app.innerHTML = `<div class="error">${esc(e.message)}</div>`; }
+  await paint(name, arg);
   if (me) api('/me').then((u) => { me = u; setBadge(u.unread); }).catch(() => {});
 }
 addEventListener('hashchange', router);
@@ -146,41 +180,92 @@ document.addEventListener('click', async (e) => {
 });
 setInterval(() => me && api('/me').then((u) => { me = u; setBadge(u.unread); }).catch(() => {}), 30000);
 
+// Lightweight sign-up funnel counters (no cookies, no personal data): view, start, submit, invalid, error.
+const tracked = new Set();
+function track(event, once = true) {
+  if (once && tracked.has(event)) return; tracked.add(event);
+  fetch('/api/track', { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'CoffeeBuds', 'X-CB-Mode': surface() }, body: JSON.stringify({ event }) }).catch(() => {});
+}
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+// Client-side checks: every problem at once, next to its field (the server re-checks everything).
+function validateAuth({ isUp, name, email, password }) {
+  const errs = {};
+  if (isUp && !String(name || '').trim()) errs.name = 'Please enter your name.';
+  if (!EMAIL_RE.test(String(email || '').trim())) errs.email = 'Please enter a valid email.';
+  if (isUp) {
+    if (String(password || '').length < 8) errs.password = 'Password must be at least 8 characters.';
+    else if (new TextEncoder().encode(password).length > 72) errs.password = 'Password is too long (max 72 bytes).';
+  } else if (!password) errs.password = 'Please enter your password.';
+  return errs;
+}
+
 // ---------- Auth ----------
 function authView(mode) {
   return () => {
     const isUp = mode === 'signup';
-    app.innerHTML = `<div class="auth">
-      <section class="hero"><svg class="art" viewBox="0 0 200 200" aria-hidden="true"><g class="steam" fill="none" stroke="#F7F1E8" stroke-width="5" stroke-linecap="round" opacity=".7"><path d="M78 52c-10-12 10-18 0-32"/><path d="M100 50c-10-12 10-18 0-32"/><path d="M122 52c-10-12 10-18 0-32"/></g><ellipse cx="100" cy="172" rx="78" ry="12" fill="#000" opacity=".18"/><path d="M38 70h124l-12 86a18 18 0 0 1-18 16H68a18 18 0 0 1-18-16z" fill="#F7F1E8"/><path d="M162 86h8a22 22 0 0 1 0 44h-12l2-12h10a10 10 0 0 0 0-20h-10z" fill="#F7F1E8"/><ellipse cx="100" cy="70" rx="62" ry="10" fill="#C8894B"/><ellipse cx="100" cy="70" rx="48" ry="6" fill="#8A5A30"/><path d="M58 108h84" stroke="#C8894B" stroke-width="6" stroke-linecap="round" opacity=".6"/></svg><div><div class="brand" style="color:var(--cream)">☕ CoffeeBuds</div></div>
-        <div><h1>Learn something new,<br><em>one cup at a time.</em></h1>
-        <p style="max-width:420px;opacity:.85">Meet neighbors over coffee to swap skills — from AI to cake decorating to career advice. Ask to learn, offer to teach, and we'll invite the right people within up to 15 miles.</p>
-        <div class="feats"><span>📖 Learn</span><span>🎓 Teach</span><span>📍 Matching within up to 15 miles</span></div>
-        <a class="hero-peek" href="#/peek" data-peek-link>👀 Peek inside first →</a></div><p class="foot small" style="opacity:.6">made with espresso ☕</p></section>
-      <section class="panel"><form class="card" id="f" novalidate>
-        <h2>${isUp ? 'Create your account' : 'Welcome back'}</h2>
-        <p class="muted small" style="margin-top:-4px">${isUp ? 'Takes 30 seconds.' : 'Log in to see your invites.'}</p>
+    const field = (id, label, attrs) => `<div class="field"><label for="${id}">${label}</label><input id="${id}" ${attrs} aria-describedby="${id}Err"><div class="field-err" id="${id}Err" role="alert"></div></div>`;
+    app.innerHTML = `<div class="auth${isUp ? ' is-signup' : ''}">
+      <section class="hero"><div class="brand" style="color:var(--cream)">☕ CoffeeBuds</div>
+        <div class="hero-copy"><p class="launch">📍 Now launching in Portland &amp; Vancouver</p>
+        <h1>Swap skills with locals<br><em>over coffee — free.</em></h1>
+        <p class="hero-sub">Meet people nearby at a public café to learn something new or teach what you know: AI tools, career advice, languages, design. Ask to learn, offer to teach, and we'll invite the right people within up to 15 miles.</p>
+        <div class="feats"><span>📖 Learn</span><span>🎓 Teach</span><span>☕ Always in a public café</span></div></div>
+        <p class="foot small" style="opacity:.6">made with espresso ☕</p></section>
+      <section class="panel"><div class="panel-inner"><form class="card" id="f" novalidate>
+        <h2>${isUp ? 'Create your free account' : 'Welcome back'}</h2>
+        <p class="muted small" style="margin-top:-4px">${isUp ? 'Takes 30 seconds. No credit card.' : 'Log in to see your invites.'}</p>
         <div id="err"></div>
-        ${isUp ? '<div class="field"><label for="name">Name</label><input id="name" autocomplete="name" maxlength="80" required></div>' : ''}
-        <div class="field"><label for="email">Email</label><input id="email" type="email" autocomplete="email" maxlength="254" required></div>
-        <div class="field"><label for="password">Password</label><input id="password" type="password" autocomplete="${isUp ? 'new-password' : 'current-password'}" minlength="${isUp ? 8 : 1}" maxlength="128" required></div>
+        ${isUp ? field('name', 'Name', 'autocomplete="name" maxlength="80" required') : ''}
+        ${field('email', 'Email', 'type="email" inputmode="email" autocomplete="email" autocapitalize="off" spellcheck="false" maxlength="254" required')}
+        ${field('password', 'Password', `type="password" autocomplete="${isUp ? 'new-password' : 'current-password'}" minlength="${isUp ? 8 : 1}" maxlength="128" required${isUp ? ' placeholder="At least 8 characters"' : ''}`)}
         ${isStandalone() ? '' : `<label class="check keep-signed-in" for="remember"><input id="remember" type="checkbox"> <span>Keep me signed in</span></label>
-        <p class="small muted keep-hint">Leave unchecked on shared devices: you'll be signed out when you close this tab.</p>`}
-        <button class="btn block" type="submit">${isUp ? 'Sign up' : 'Log in'}</button>
-        ${isUp ? '<div class="or"><span>or</span></div><a class="btn ghost block peek-btn" href="#/peek" data-peek-link>👀 Peek inside first →</a><p class="small muted" style="text-align:center;margin:6px 0 0">See what people are learning nearby. No account needed.</p>' : ''}
+        <p class="small muted keep-hint">Otherwise you're signed out when you close this tab.</p>`}
+        <button class="btn block" type="submit" id="authBtn">${isUp ? 'Sign up free' : 'Log in'}</button>
         <p class="small muted" style="text-align:center;margin-top:16px">${isUp ? 'Already a member? <a href="#/login" data-to-login>Log in</a>' : 'New here? <a href="#/signup">Create an account</a>'}</p>
-        <p class="small muted install-row" style="text-align:center;margin-top:6px">${installControl('link')}</p>
-      </form></section></div>`;
-    bindInstall(app);
+        ${isUp ? '' : `<p class="small muted install-row" style="text-align:center;margin-top:6px">${installControl('link')}</p>`}
+      </form>
+      ${isUp ? `<div class="card founding"><h3>Be a founding member</h3>
+        <p class="small muted">CoffeeBuds is just opening its first tables. Join now to shape the topics and meet the first members near you.</p>
+        <ol class="mini-steps">
+          <li><b>Ask to learn or offer to teach.</b> Pick a topic, a café and a time.</li>
+          <li><b>We invite people nearby.</b> Members with the opposite role, within up to 15 miles.</li>
+          <li><b>Meet over coffee.</b> Always in a public café. Swap what you know.</li></ol>
+        <p class="small" style="margin:10px 0 0"><a href="#/peek" data-peek-link>Peek inside →</a></p></div>` : ''}
+      </div></section></div>`;
+    if (!isStandalone()) bindInstall(app);
+    if (isUp) { track('signup_view'); $('#f').addEventListener('input', () => track('signup_start'), { once: true }); }
+    let busy = false;
     $('#f').onsubmit = async (e) => {
       e.preventDefault();
+      if (busy) return; // guard against double taps while the request is in flight
+      const form = $('#f'), btn = $('#authBtn');
+      const showErr = (msg) => { const box = $('#err'); if (box && document.contains(box)) box.innerHTML = msg ? `<div class="error">${esc(msg)}</div>` : ''; };
       // The installed app always stays signed in; in a browser tab it's the "Keep me signed in" box.
       const remember = isStandalone() || !!$('#remember')?.checked;
       const body = { email: $('#email').value, password: $('#password').value, name: $('#name')?.value, remember };
+      const errs = validateAuth({ isUp, ...body });
+      for (const k of ['name', 'email', 'password']) {
+        const inp = $('#' + k, form), out = $('#' + k + 'Err', form); if (!inp) continue;
+        inp.toggleAttribute('aria-invalid', !!errs[k]); if (out) out.textContent = errs[k] || '';
+      }
+      showErr('');
+      if (Object.keys(errs).length) { if (isUp) track('signup_invalid', false); $('#' + Object.keys(errs)[0], form)?.focus(); return; }
+      busy = true; btn.disabled = true; btn.setAttribute('aria-busy', 'true');
+      const label = btn.textContent; btn.textContent = isUp ? 'Creating your account…' : 'Logging in…';
+      if (isUp) track('signup_submit', false);
       try {
         me = await api(isUp ? '/signup' : '/login', { method: 'POST', body }); markReturning(); markTabAlive();
         let next = null; try { next = sessionStorage.getItem('cb_next'); sessionStorage.removeItem('cb_next'); } catch {}
-        location.hash = isUp ? '#/profile' : (next && /^#\/[a-z]+(\/[\w-]+)?$/.test(next) ? next : '#/inbox'); if (isUp) toast('Welcome! Add your location and topics to get matched.'); }
-      catch (err) { $('#err').innerHTML = `<div class="error">${esc(err.message)}</div>`; }
+        // A pending deep link (e.g. an invite someone opened while logged out) wins after sign-up as well as log in.
+        const deep = next && /^#\/[a-z]+(\/[\w-]+)?$/.test(next) ? next : null;
+        location.hash = deep || (isUp ? '#/profile' : '#/inbox');
+        if (isUp) toast(deep ? 'Welcome! Add your location and topics in Profile to get matched.' : 'Welcome! Add your location and topics to get matched.');
+      } catch (err) {
+        if (isUp) track('signup_error', false);
+        showErr(err.message);
+      } finally {
+        busy = false; if (document.contains(btn)) { btn.disabled = false; btn.removeAttribute('aria-busy'); btn.textContent = label; }
+      }
     };
   };
 }

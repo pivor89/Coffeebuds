@@ -126,11 +126,11 @@ test('client: #/peek is public, linked from sign-up, members redirect home; SW k
   const sw = fs.readFileSync(path.join(__dirname, '../public/sw.js'), 'utf8');
   assert.match(app, /const PUBLIC_ROUTES = \['login', 'signup', 'peek'\]/);
   assert.match(app, /if \(me && PUBLIC_ROUTES\.includes\(name\)\) return \(location\.hash = '#\/inbox'\)/);
-  assert.match(app, /href="#\/peek" data-peek-link>👀 Peek inside first →/);
+  assert.match(app, /href="#\/peek" data-peek-link>Peek inside →/);
   assert.match(app, /return \(location\.hash = '#\/' \+ defaultAuthRoute\(\)\)/, 'sign-up/log-in stays the default first view');
   assert.match(app, /Join free to connect/); assert.match(app, /Be one of the first in your area/);
   assert.match(app, /Popular things to learn over coffee/); assert.match(app, /not posts from members/);
   assert.match(app, /We match people within up to 15 miles/);
   assert.match(sw, /url\.pathname\.startsWith\('\/api'\)\) \{\s*\/\/ Network only/);
-  assert.match(sw, /const VERSION = 'v1\.3\.6'/);
+  assert.match(sw, /const VERSION = 'v1\.3\.7'/);
 });

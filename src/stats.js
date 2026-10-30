@@ -42,6 +42,15 @@ async function recordVisit(ip, ua) {
   }
 }
 
+// Sign-up funnel events sent by the landing page. Stored as plain daily counters (metric 'funnel_<event>').
+const FUNNEL_EVENTS = ['signup_view', 'signup_start', 'signup_submit', 'signup_invalid', 'signup_error'];
+async function recordEvent(event, ua) {
+  if (!FUNNEL_EVENTS.includes(event)) return false;
+  if (!ua || BOT_RE.test(ua)) return true; // ignore bots silently
+  await bump(day(), 'funnel_' + event);
+  return true;
+}
+
 // Express middleware: count HTML page navigations (not API calls, assets, or the service worker).
 function middleware(req, res, next) {
   if (req.method === 'GET' && !req.path.startsWith('/api') && (req.path === '/' || !/\.[a-z0-9]+$/i.test(req.path) || req.path.endsWith('.html'))
@@ -63,6 +72,7 @@ async function range(from, to) {
     invites: await n('SELECT COUNT(*) AS n FROM invites WHERE created_at>=? AND created_at<=?'),
     matches: await n('SELECT COUNT(*) AS n FROM invite_recipients r JOIN invites i ON i.id=r.invite_id WHERE i.created_at>=? AND i.created_at<=?'),
     accepted: await n("SELECT COUNT(*) AS n FROM invite_recipients WHERE status='accepted' AND responded_at>=? AND responded_at<=?"),
+    funnel: Object.fromEntries(FUNNEL_EVENTS.map((e) => [e, m['funnel_' + e] || 0])),
   };
 }
 
@@ -74,7 +84,7 @@ async function summary(now = new Date()) {
     yesterday: { date: yesterday, ...(await range(yesterday, yesterday)) },
     last_7_days: { from: addDays(today, -6), to: today, ...(await range(addDays(today, -6), today)) },
     all_time: await range(null, today),
-    notes: 'visitors = daily unique visitors via daily-rotating salted hash (no cookies/IPs stored); matches = invite recipients matched when invites were created; accepted = RSVPs accepted.',
+    notes: 'visitors = daily unique visitors via daily-rotating salted hash (no cookies/IPs stored); matches = invite recipients matched when invites were created; accepted = RSVPs accepted; funnel = sign-up page counters from the browser (signup_view: sign-up form shown, signup_start: first keystroke, signup_submit: valid form sent, signup_invalid: blocked by client-side checks, signup_error: server rejected).',
   };
 }
 
@@ -93,4 +103,4 @@ async function handler(req, res) {
   res.json(await summary());
 }
 
-module.exports = { safeEqual, init, recordVisit, middleware, summary, handler, day, addDays };
+module.exports = { safeEqual, init, recordVisit, recordEvent, FUNNEL_EVENTS, middleware, summary, handler, day, addDays };

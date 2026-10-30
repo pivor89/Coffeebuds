@@ -36,17 +36,45 @@ test('storage errors fall back to sign-up', () => {
 test('router redirects logged-out users to the default auth route; logout still goes to #/login', () => {
   assert.match(app, /location\.hash = '#\/' \+ defaultAuthRoute\(\)/);
   assert.match(app, /setBadge\(0\); location\.hash = '#\/login'/);
-  assert.match(app, /Create your account/);
+  assert.match(app, /Create your free account/);
   assert.match(app, /Already a member\? <a href="#\/login"/);
 });
 
-test('no city names in user-visible client files', () => {
-  for (const f of ['public/app.js', 'public/index.html', 'public/manifest.webmanifest', 'public/offline.html', 'public/offline.js', 'public/pwa.js']) {
-    assert.doesNotMatch(read(f), /Tampa|Vancouver|Portland/i, f);
-  }
+test('no city names in the footer; launch cities only in the landing hero', () => {
+  const foots = [...app.matchAll(/<p class="foot[^>]*>([^<]*)<\/p>/g)].map((m) => m[1]);
+  assert.ok(foots.length >= 1);
+  for (const f of foots) assert.doesNotMatch(f, /Tampa|Vancouver|Portland/i);
+  for (const f of ['public/manifest.webmanifest', 'public/offline.html', 'public/offline.js', 'public/pwa.js']) assert.doesNotMatch(read(f), /Tampa|Vancouver|Portland/i, f);
+  assert.match(app, /<p class="launch">📍 Now launching in Portland &amp; Vancouver<\/p>/);
+  assert.doesNotMatch(app, /Vancouver,? WA/i);
   assert.match(app, /made with espresso ☕/);
 });
 
+test('landing: new headline, founding-member pitch, no duplicate peek button or install link on sign-up', () => {
+  assert.match(app, /Swap skills with locals<br><em>over coffee — free\.<\/em>/);
+  assert.match(app, /Be a founding member/);
+  assert.doesNotMatch(app, /peek-btn/); assert.doesNotMatch(app, /hero-peek/);
+  assert.match(app, /\$\{isUp \? '' : `<p class="small muted install-row"/);
+  const html = read('public/index.html');
+  for (const t of ['og:title', 'og:description', 'og:image', 'twitter:card']) assert.match(html, new RegExp(`"${t}"`));
+});
+
+test('client validation reports every field error at once', () => {
+  const src = app.match(/const EMAIL_RE[\s\S]*?\n}\n/)[0];
+  const ctx = { TextEncoder }; vm.runInNewContext(src + '\nthis.v = validateAuth;', ctx);
+  assert.deepEqual(Object.keys(ctx.v({ isUp: true, name: ' ', email: 'x', password: 'short' })).sort(), ['email', 'name', 'password']);
+  assert.equal(Object.keys(ctx.v({ isUp: true, name: 'A', email: 'a@b.co', password: 'password1' })).length, 0);
+  assert.deepEqual(Object.keys(ctx.v({ isUp: false, email: 'a@b.co', password: '' })), ['password']);
+});
+
+test('sign-up: busy guard, safe error render, pending invite kept, instant first paint', () => {
+  assert.match(app, /if \(busy\) return;/);
+  assert.match(app, /btn\.disabled = true/);
+  assert.match(app, /document\.contains\(box\)/);
+  assert.match(app, /location\.hash = deep \|\| \(isUp \? '#\/profile' : '#\/inbox'\)/);
+  assert.match(app, /function instantAuthView\(name\)/);
+});
+
 test('service worker version bumped', () => {
-  assert.match(read('public/sw.js'), /const VERSION = 'v1\.3\.6'/);
+  assert.match(read('public/sw.js'), /const VERSION = 'v1\.3\.7'/);
 });

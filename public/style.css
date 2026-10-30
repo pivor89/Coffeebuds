@@ -410,3 +410,31 @@ html[data-theme] body.page-peek,body.page-peek{--img:var(--t-inbox,url(/images/i
 @media (max-width:760px){.peek-hero{padding:32px 20px 28px;border-radius:20px}.peek-photos{grid-template-columns:1fr 1fr}.peek-topics{grid-template-columns:1fr}}
 .peek-item .meta{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13px;color:var(--esp2);margin-top:8px}
 @media (max-width:760px){.peek-topics{grid-template-columns:1fr;gap:8px}.peek-topic{flex-direction:row;align-items:center;justify-content:space-between;padding:10px 12px}.peek-topic b{font-size:15px}}
+
+/* ---------- Landing / sign-up v2: launch line, founding-member pitch, inline field errors, mobile form-first ---------- */
+.auth .hero .launch{display:inline-flex;align-items:center;gap:6px;margin:0 0 14px;padding:6px 12px;border-radius:999px;font-size:13px;font-weight:600;letter-spacing:.01em;background:rgba(255,253,248,.16);border:1px solid rgba(255,253,248,.3);color:#fff;text-shadow:none}
+.auth .hero .hero-sub{max-width:440px;opacity:.9}
+.auth .panel{flex-direction:column}
+.auth .panel .panel-inner{width:100%;max-width:400px;display:flex;flex-direction:column;gap:16px}
+.auth .panel .panel-inner .card{max-width:none}
+.auth .founding{padding:22px 24px;border-radius:20px}
+.auth .founding h3{margin:0 0 6px}
+.mini-steps{margin:10px 0 0;padding-left:20px;font-size:13px;line-height:1.5;color:var(--esp2)}
+.mini-steps li{margin:4px 0}.mini-steps b{color:var(--espresso)}
+.field-err{color:var(--red);font-size:13px;margin-top:4px;min-height:0}
+.field-err:empty{display:none}
+input[aria-invalid]{border-color:var(--red)!important}
+.btn[aria-busy=true]{opacity:.75;cursor:progress}
+@media (max-width:760px){
+  input,select,textarea{font-size:16px} /* 16px+ stops iOS Safari from zooming into fields */
+  .auth .hero{min-height:0!important;padding:18px 20px 22px;justify-content:flex-start;gap:6px}
+  .auth .hero .launch{margin:6px 0 8px;font-size:12px;padding:4px 10px}
+  .auth .hero h1{font-size:27px;line-height:1.12;margin:0 0 6px}
+  .auth .hero .hero-sub{font-size:14px;line-height:1.45;margin:0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .auth .hero .feats,.auth .hero .foot{display:none}
+  .auth .panel{padding:14px 12px 28px;align-items:stretch}
+  .auth .panel .panel-inner{max-width:none}
+  .auth .panel .card{padding:20px 18px}
+  .auth .panel .card h2{font-size:20px;margin-bottom:2px}
+  .auth .field{margin-bottom:12px}
+}
