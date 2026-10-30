@@ -1,8 +1,8 @@
 /* CoffeeBuds service worker. Bump VERSION to invalidate old caches. */
-const VERSION = 'v1.3.7';
+const VERSION = 'v1.4.0';
 const CACHE = 'coffeebuds-' + VERSION;
 const SHELL = ['/', '/index.html', '/style.css', '/app.js', '/pwa.js', '/theme.js', '/offline.html', '/offline.js', '/manifest.webmanifest',
-  '/icons/icon-192.png', '/icons/icon-512.png', '/icons/apple-touch-icon.png', '/icons/favicon-32.png'];
+  '/icons/icon-192.png', '/icons/icon-512.png', '/icons/apple-touch-icon.png', '/icons/favicon-32.png', '/icons/mark-64.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

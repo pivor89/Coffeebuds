@@ -205,12 +205,13 @@ function authView(mode) {
     const isUp = mode === 'signup';
     const field = (id, label, attrs) => `<div class="field"><label for="${id}">${label}</label><input id="${id}" ${attrs} aria-describedby="${id}Err"><div class="field-err" id="${id}Err" role="alert"></div></div>`;
     app.innerHTML = `<div class="auth${isUp ? ' is-signup' : ''}">
-      <section class="hero"><div class="brand" style="color:var(--cream)">☕ CoffeeBuds</div>
+      <section class="hero"><a class="brand" href="#/signup" aria-label="CoffeeBuds home"><img src="/icons/mark-64.png" alt="" width="22" height="22"><span>CoffeeBuds</span></a>
         <div class="hero-copy"><p class="launch">📍 Now launching in Portland &amp; Vancouver</p>
         <h1>Swap skills with locals<br><em>over coffee — free.</em></h1>
         <p class="hero-sub">Meet people nearby at a public café to learn something new or teach what you know: AI tools, career advice, languages, design. Ask to learn, offer to teach, and we'll invite the right people within up to 15 miles.</p>
-        <div class="feats"><span>📖 Learn</span><span>🎓 Teach</span><span>☕ Always in a public café</span></div></div>
-        <p class="foot small" style="opacity:.6">made with espresso ☕</p></section>
+        <figure class="hero-photo"><img src="/images/paris/login.webp" alt="Three people talking over coffee at an outdoor café table" width="1400" height="934" fetchpriority="high" decoding="async"></figure>
+        <ul class="feats"><li>Learn</li><li>Teach</li><li>Always in a public café</li></ul></div>
+        <p class="foot small">made with espresso ☕</p></section>
       <section class="panel"><div class="panel-inner"><form class="card" id="f" novalidate>
         <h2>${isUp ? 'Create your free account' : 'Welcome back'}</h2>
         <p class="muted small" style="margin-top:-4px">${isUp ? 'Takes 30 seconds. No credit card.' : 'Log in to see your invites.'}</p>
@@ -291,7 +292,7 @@ async function peekView() {
   const topicCard = (t) => `<div class="peek-topic"><div><b>${esc(t.label)}</b><span class="small muted">${[t.learners ? `${t.learners} learning` : '', t.teachers ? `${t.teachers} teaching` : ''].filter(Boolean).join(' · ')}</span></div>
       <a class="small" href="#/signup">Join free to connect →</a></div>`;
   app.innerHTML = `<div class="peek">
-    <header class="peek-bar"><a href="#/signup" class="brand">☕ <span>CoffeeBuds</span></a><nav class="row" style="gap:8px"><a class="small" href="#/login">Log in</a><a class="btn caramel sm" href="#/signup">Join free</a></nav></header>
+    <header class="peek-bar"><a href="#/signup" class="brand"><img src="/icons/mark-64.png" alt="" width="22" height="22"><span>CoffeeBuds</span></a><nav class="row" style="gap:8px"><a class="small" href="#/login">Log in</a><a class="btn caramel sm" href="#/signup">Join free</a></nav></header>
     <section class="peek-hero"><p class="eyebrow">A peek inside</p><h1>Learn something new,<br><em>one cup at a time.</em></h1>
       <p>Neighbors meet at local cafés to swap skills. Here's a look around. No account needed to look.</p></section>
     ${up.length ? `<div class="section-title"><h2>Open coffee requests</h2><span class="small muted">real, from members</span></div><div class="stack">${up.map(reqCard).join('')}</div>` : ''}
@@ -308,11 +309,11 @@ async function peekView() {
       <li class="card"><span class="num">3</span><div><b>Meet over coffee</b><p class="small muted">Always in a public café. Swap what you know, make a friend.</p></div></li></ol>
     <div class="section-title"><h2>Popular things to learn over coffee</h2></div>
     <div class="card"><p class="small muted" style="margin-top:0">Ideas to get you started. These are prompts, not posts from members.</p>
-      <div class="chips">${ideas.map((t) => `<a class="chip suggest idea" href="#/signup">💡 ${esc(t)}</a>`).join('')}</div></div>
+      <div class="chips">${ideas.map((t) => `<a class="chip suggest idea" href="#/signup">${esc(t)}</a>`).join('')}</div></div>
     <section class="card peek-final"><h2>Be one of the first in your area</h2><p>Free, takes 30 seconds. Your exact address is never shown to anyone.</p>
       <a class="btn caramel block" href="#/signup">Join free to connect →</a><p class="small" style="text-align:center;margin:12px 0 0">Already a member? <a href="#/login">Log in</a></p></section>
     <p class="small muted peek-privacy">${hasLive ? 'Members are shown by first initial only, with rough distance. Never names, addresses or exact locations.' : 'When members post, you\'ll see first initials and rough distance only. Never names, addresses or exact locations.'}</p>
-    <p class="foot small muted" style="text-align:center;opacity:.7">made with espresso ☕</p></div>`;
+    <p class="foot small muted">made with espresso ☕</p></div>`;
   window.scrollTo(0, 0);
 }
 
