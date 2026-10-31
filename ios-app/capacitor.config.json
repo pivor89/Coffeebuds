@@ -1,0 +1,32 @@
+{
+  "appId": "org.coffeebuds.app",
+  "appName": "CoffeeBuds",
+  "webDir": "www",
+  "server": {
+    "url": "https://coffeebuds.org",
+    "cleartext": false,
+    "allowNavigation": ["coffeebuds.org", "www.coffeebuds.org"],
+    "errorPath": "offline.html"
+  },
+  "ios": {
+    "scheme": "CoffeeBuds",
+    "contentInset": "never",
+    "backgroundColor": "#F7F4EE",
+    "appendUserAgent": "CoffeeBudsApp/1.0",
+    "limitsNavigationsToAppBoundDomains": false,
+    "preferredContentMode": "mobile"
+  },
+  "plugins": {
+    "SplashScreen": {
+      "launchShowDuration": 1200,
+      "launchAutoHide": true,
+      "launchFadeOutDuration": 300,
+      "backgroundColor": "#2B1D14",
+      "showSpinner": false,
+      "iosSpinnerStyle": "small"
+    },
+    "PushNotifications": {
+      "presentationOptions": ["badge", "sound", "alert"]
+    }
+  }
+}

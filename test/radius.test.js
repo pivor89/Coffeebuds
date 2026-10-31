@@ -76,7 +76,7 @@ test('API: invite radius is stored/clamped and respects recipients\' max distanc
   const login = async (email) => { const c = client(); assert.strictEqual((await c('/login', 'POST', { email, password: 'coffee123' })).status, 200); return c; };
   // Seed: demo (downtown, wants to learn AI) and Jordan (Seminole Heights, ~3.3 mi from Kahwa, wants to learn AI).
   const host = client();
-  assert.strictEqual((await host('/signup', 'POST', { email: 'host@example.com', password: 'secret123', name: 'Host' })).status, 201);
+  assert.strictEqual((await host('/signup', 'POST', { email: 'host@example.com', password: 'secret123', name: 'Host', accept_terms: true })).status, 201);
   await host('/profile', 'PUT', { name: 'Host', lat: 27.9455, lng: -82.452 });
   await host('/topics', 'PUT', { topics: [{ label: 'AI', role: 'teach' }] });
   const demo = await login('demo@coffeebuds.app'), jordan = await login('jordan@example.com');

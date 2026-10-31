@@ -16,6 +16,7 @@ async function login(browser, { remember, standalone = false, signup = false }) 
   const page = await ctx.newPage();
   await page.goto(BASE + '/#/' + (signup ? 'signup' : 'login')); await settle(page);
   if (signup) await page.fill('#name', 'Keep Signed In Test');
+  if (signup) await page.check('#terms');
   await page.fill('#email', EMAIL); await page.fill('#password', PW);
   const box = page.locator('#remember');
   if (standalone) check('installed app: checkbox hidden', (await box.count()) === 0);

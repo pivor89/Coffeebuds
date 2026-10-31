@@ -1,0 +1,50 @@
+# Codemagic cloud build for the CoffeeBuds iOS app (ios-app/). iOS apps can't be built on Linux, so this runs on a
+# Codemagic Mac. See ios-app/BUILD-IOS.md for the one-time setup (Apple Developer account, API key, signing).
+workflows:
+  ios-testflight:
+    name: CoffeeBuds iOS → TestFlight
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    # No triggering section: builds start manually from the Codemagic dashboard.
+    integrations:
+      # TODO(Alex): Codemagic → Team settings → Integrations → Developer Portal → add an App Store Connect API key
+      # (Admin or App Manager role) and name it exactly this:
+      app_store_connect: CoffeeBuds App Store Connect
+    environment:
+      node: 22              # Capacitor 8 CLI needs Node 22+
+      xcode: latest
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: org.coffeebuds.app
+      vars:
+        XCODE_PROJECT: ios-app/ios/App/App.xcodeproj
+        XCODE_SCHEME: App
+        # TODO(Alex): App Store Connect → your app → App Information → Apple ID (a number like 6740000000)
+        APP_STORE_APPLE_ID: 0
+    scripts:
+      - name: Install Capacitor
+        script: cd ios-app && npm ci
+      - name: Sync the iOS project (copies config, links native plugins)
+        script: cd ios-app && npx cap sync ios
+      - name: Set up code signing (fetches/creates the App Store certificate and profile)
+        script: |
+          keychain initialize
+          app-store-connect fetch-signing-files org.coffeebuds.app --type IOS_APP_STORE --create
+          keychain add-certificates
+          xcode-project use-profiles
+      - name: Bump the build number
+        script: |
+          LATEST=$(app-store-connect get-latest-testflight-build-number "$APP_STORE_APPLE_ID" 2>/dev/null || echo 0)
+          NEXT=$((LATEST + 1))
+          sed -i '' "s/CURRENT_PROJECT_VERSION = [0-9]*;/CURRENT_PROJECT_VERSION = $NEXT;/g" "$XCODE_PROJECT/project.pbxproj"
+          echo "Build number $NEXT"
+      - name: Build the .ipa
+        script: xcode-project build-ipa --project "$XCODE_PROJECT" --scheme "$XCODE_SCHEME"
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+    publishing:
+      app_store_connect:
+        auth: integration
+        submit_to_testflight: true
+        submit_to_app_store: false   # submit for review by hand in App Store Connect

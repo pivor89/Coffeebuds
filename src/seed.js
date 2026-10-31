@@ -36,9 +36,14 @@ async function seed() {
 // Production clean-up (approved by Alex): delete every seeded sample account whose email EXACTLY matches the seed list above,
 // with their topics, invites (+ RSVPs/notifications), notifications, blocks, reports and sessions. No other account is touched.
 // Deletes a user and everything they own (topics, invites + RSVPs/notifications, posts + images, blocks, reports, sessions).
+// Also used for in-app account deletion (App Store guideline 5.1.1(v)): nothing that identifies the person is kept.
 async function deleteUserCascade(uid) {
   await db.tx(async () => {
     const inv = 'SELECT id FROM invites WHERE creator_id=?';
+    // RSVP notifications sent to other hosts start with this person's name: anonymize them before the RSVPs go.
+    const u = await db.get('SELECT name FROM users WHERE id=?', [uid]);
+    if (u?.name) await db.run(`UPDATE notifications SET message='A former member'||substr(message,length(CAST(? AS TEXT))+1)
+      WHERE type='rsvp' AND substr(message,1,length(CAST(? AS TEXT))+1)=CAST(? AS TEXT)||' ' AND invite_id IN (SELECT invite_id FROM invite_recipients WHERE user_id=?)`, [u.name, u.name, u.name, uid]);
     await db.run(`DELETE FROM invite_recipients WHERE user_id=? OR invite_id IN (${inv})`, [uid, uid]);
     await db.run(`DELETE FROM notifications WHERE user_id=? OR invite_id IN (${inv})`, [uid, uid]);
     await db.run(`DELETE FROM reports WHERE reporter_id=? OR reported_id=? OR invite_id IN (${inv}) OR post_id IN (SELECT id FROM posts WHERE user_id=?)`, [uid, uid, uid, uid]);
@@ -48,6 +53,7 @@ async function deleteUserCascade(uid) {
     await db.run('DELETE FROM invites WHERE creator_id=?', [uid]);
     await db.run('DELETE FROM topics WHERE user_id=?', [uid]);
     await db.run('DELETE FROM blocks WHERE blocker_id=? OR blocked_id=?', [uid, uid]);
+    await db.run('DELETE FROM push_tokens WHERE user_id=?', [uid]);
     if (db.isPg) await db.run("DELETE FROM session WHERE (sess::jsonb->>'userId') = ?", [String(uid)]).catch(() => {});
     else await db.run("DELETE FROM sessions WHERE json_extract(data,'$.userId') = ?", [uid]).catch(() => {});
     await db.run('DELETE FROM users WHERE id=?', [uid]);

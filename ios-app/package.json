@@ -1,0 +1,21 @@
+{
+  "name": "coffeebuds-ios",
+  "version": "1.0.0",
+  "private": true,
+  "description": "CoffeeBuds iOS app: a Capacitor shell that loads https://coffeebuds.org with native camera, photo library, push and splash screen.",
+  "scripts": {
+    "assets": "node scripts/make-assets.js",
+    "sync": "npx cap sync ios",
+    "open": "npx cap open ios"
+  },
+  "dependencies": {
+    "@capacitor/camera": "^8.2.6",
+    "@capacitor/core": "^8.6.0",
+    "@capacitor/ios": "^8.6.0",
+    "@capacitor/push-notifications": "^8.1.3",
+    "@capacitor/splash-screen": "^8.0.2"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^8.6.0"
+  }
+}

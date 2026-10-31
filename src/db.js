@@ -71,6 +71,12 @@ ALTER TABLE posts ADD COLUMN IF NOT EXISTS hidden_reason TEXT;
 ALTER TABLE invites ADD COLUMN IF NOT EXISTS radius_mi INTEGER NOT NULL DEFAULT 15;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS max_distance_mi INTEGER NOT NULL DEFAULT 15;
 CREATE TABLE IF NOT EXISTS admin_actions (id SERIAL PRIMARY KEY, actor TEXT NOT NULL, action TEXT NOT NULL, target_type TEXT NOT NULL, target_id INTEGER, reason TEXT, created_at TEXT DEFAULT ${PG_NOW});
+-- Terms of Use acceptance at sign-up (App Store guideline 1.2). Existing accounts keep NULL until they accept a newer version.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS terms_accepted_at TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS terms_version TEXT;
+-- Device push tokens (iOS app, APNs). One row per device token; deleted with the account or on sign-out.
+CREATE TABLE IF NOT EXISTS push_tokens (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, platform TEXT NOT NULL DEFAULT 'ios', created_at TEXT DEFAULT ${PG_NOW});
+CREATE INDEX IF NOT EXISTS idx_push_tokens_user ON push_tokens(user_id);
 `;
 
 // ---------------- SQLite (sql.js) backend ----------------
@@ -87,9 +93,12 @@ const sqlite = {
       CREATE INDEX IF NOT EXISTS idx_recipients_user ON invite_recipients(user_id);
       CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, is_read);`);
     for (const q of ['ALTER TABLE reports ADD COLUMN post_id INTEGER', 'ALTER TABLE users ADD COLUMN suspended_at TEXT', 'ALTER TABLE posts ADD COLUMN hidden_at TEXT', 'ALTER TABLE posts ADD COLUMN hidden_reason TEXT',
-      'ALTER TABLE invites ADD COLUMN radius_mi INTEGER NOT NULL DEFAULT 15', 'ALTER TABLE users ADD COLUMN max_distance_mi INTEGER NOT NULL DEFAULT 15']) {
+      'ALTER TABLE invites ADD COLUMN radius_mi INTEGER NOT NULL DEFAULT 15', 'ALTER TABLE users ADD COLUMN max_distance_mi INTEGER NOT NULL DEFAULT 15',
+      'ALTER TABLE users ADD COLUMN terms_accepted_at TEXT', 'ALTER TABLE users ADD COLUMN terms_version TEXT']) {
       try { sdb.exec(q); } catch { /* column already there */ }
     }
+    sdb.exec(`CREATE TABLE IF NOT EXISTS push_tokens (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, platform TEXT NOT NULL DEFAULT 'ios', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+      CREATE INDEX IF NOT EXISTS idx_push_tokens_user ON push_tokens(user_id);`);
     sdb.exec('CREATE TABLE IF NOT EXISTS admin_actions (id INTEGER PRIMARY KEY, actor TEXT NOT NULL, action TEXT NOT NULL, target_type TEXT NOT NULL, target_id INTEGER, reason TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP)');
     sqlite.save();
   },
@@ -170,4 +179,6 @@ module.exports = {
   run: (sql, params = []) => impl.run(sql, params), // returns the new row id for INSERTs
   tx: (fn) => impl.tx(fn), // fn is async; every db call inside it (in the same async context) joins the transaction
   pool: () => pool,
+  // Run fn outside any open transaction (e.g. a background push send started from inside db.tx()).
+  detached: (fn) => txStore.exit(fn),
 };

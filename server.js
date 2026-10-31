@@ -9,6 +9,8 @@ const { seed, removeDemoAccounts, coarsenHomeLocations, deleteUserCascade } = re
 const stats = require('./src/stats');
 const images = require('./src/images');
 const peek = require('./src/peek');
+const push = require('./src/push');
+const pages = require('./src/pages');
 const { findRecipients, normalizeTopic, haversineMiles, clampRadius, MATCH_RADIUS_MI } = require('./src/matching');
 
 const app = express();
@@ -122,7 +124,11 @@ const SITE = process.env.SITE_URL || 'https://coffeebuds.org';
 app.get('/robots.txt', (req, res) => res.type('text/plain').set('Cache-Control', 'public, max-age=86400')
   .send(`User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /admin\n\nSitemap: ${SITE}/sitemap.xml\n`));
 app.get('/sitemap.xml', (req, res) => res.type('application/xml').set('Cache-Control', 'public, max-age=86400')
-  .send(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>${SITE}/</loc></url></urlset>\n`));
+  .send(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${['/', '/privacy', '/terms', '/support'].map((u) => `<url><loc>${SITE}${u}</loc></url>`).join('')}</urlset>\n`));
+// Public legal/support pages (App Store: privacy policy + support URLs). Server-rendered, no JS, no login.
+for (const [route, page] of Object.entries(pages.routes)) app.get(route, (req, res) => res.set('Cache-Control', 'public, max-age=600').type('html').send(page()));
+app.get(['/guidelines', '/community-guidelines'], (req, res) => res.redirect(301, '/terms#guidelines'));
+app.get(['/privacy-policy', '/privacy.html'], (req, res) => res.redirect(301, '/privacy'));
 app.use(stats.middleware);
 app.use(express.static(path.join(__dirname, 'public')));
 
@@ -167,19 +173,29 @@ async function userPayload(id) {
 }
 async function notify(userId, type, message, inviteId) {
   await db.run('INSERT INTO notifications(user_id,type,message,invite_id) VALUES (?,?,?,?)', [userId, type, message, inviteId]);
+  if (!push.enabled()) return;
+  // iOS app push: fire-and-forget, outside any open transaction so a slow APNs call never holds the DB.
+  const tokens = (await db.all('SELECT token FROM push_tokens WHERE user_id=?', [userId])).map((t) => t.token);
+  if (tokens.length) db.detached(() => push.sendToTokens(tokens, { body: message, inviteId })
+    .then((dead) => Promise.all(dead.map((t) => db.run('DELETE FROM push_tokens WHERE token=?', [t]))))
+    .catch((e) => console.error('push:', e.message)));
 }
+const TERMS_VERSION = pages.TERMS_VERSION;
 
 // ---------- Auth ----------
 app.post('/api/signup', signupLimiter, async (req, res) => {
-  const { email, password, name } = req.body || {};
+  const { email, password, name, accept_terms: acceptTerms } = req.body || {};
   const e = String(email || '').trim().toLowerCase();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) return bad(res, 'Please enter a valid email.');
   if (e.length > 254) return bad(res, 'Please enter a valid email.');
   if (typeof password !== 'string' || password.length < 8) return bad(res, 'Password must be at least 8 characters.');
   if (password.length > 128 || Buffer.byteLength(password) > 72) return bad(res, 'Password is too long (max 72 bytes).');
   if (typeof name !== 'string' || !name.trim()) return bad(res, 'Please enter your name.');
+  // App Store guideline 1.2: everyone must agree to the Terms of Use (zero tolerance for objectionable content/abuse) before joining.
+  if (acceptTerms !== true) return bad(res, 'Please agree to the Terms of Use and Community Guidelines to continue.');
   if (await db.get('SELECT id FROM users WHERE email=?', [e])) return bad(res, 'An account with that email already exists. Try logging in.', 409);
-  const id = await db.run('INSERT INTO users(email,password_hash,name) VALUES (?,?,?)', [e, await bcrypt.hash(password, BCRYPT_COST), str(name, 80)]);
+  const id = await db.run('INSERT INTO users(email,password_hash,name,terms_accepted_at,terms_version) VALUES (?,?,?,?,?)',
+    [e, await bcrypt.hash(password, BCRYPT_COST), str(name, 80), new Date().toISOString(), TERMS_VERSION]);
   const payload = await userPayload(id);
   startSession(req, res, id, payload, 201);
 });
@@ -196,6 +212,38 @@ app.post('/api/login', loginLimiter, async (req, res) => {
   startSession(req, res, u.id, payload);
 });
 app.post('/api/logout', (req, res) => req.session.destroy(() => { res.clearCookie(req.sessionKind === 'app' ? 'cb.app' : 'cb.sid', { path: '/' }); res.json({ ok: true }); }));
+// In-app account deletion (App Store guideline 5.1.1(v)). Requires the password; permanently deletes the profile, topics, hosted meetups
+// and their RSVPs, posts and photos, notifications, blocks, reports, push tokens and every login session, then clears both cookies.
+const deleteLimiter = limiter(15, 10, 'Too many attempts. Please wait 15 minutes and try again.');
+app.delete('/api/account', deleteLimiter, auth, async (req, res) => {
+  const me = req.session.userId;
+  const u = await db.get('SELECT password_hash FROM users WHERE id=?', [me]);
+  const pw = typeof req.body?.password === 'string' ? req.body.password.slice(0, 128) : '';
+  if (!pw) return bad(res, 'Enter your password to confirm.');
+  if (!(await bcrypt.compare(pw, u.password_hash))) return bad(res, 'That password is incorrect.', 401);
+  await deleteUserCascade(me);
+  await logAction(`user:${me}`, 'self_delete_account', 'user', me, null).catch(() => {});
+  console.log(`ACCOUNT DELETED by its owner: user ${me}`);
+  req.session.destroy(() => {
+    for (const c of ['cb.sid', 'cb.app']) res.clearCookie(c, { path: '/' });
+    res.json({ ok: true, deleted: true });
+  });
+});
+// ---------- Push notifications (iOS app) ----------
+const pushLimiter = limiter(60, 30, 'Too many requests. Please try again later.');
+app.post('/api/push/register', pushLimiter, auth, async (req, res) => {
+  const token = req.body?.token, platform = req.body?.platform === 'android' ? 'android' : 'ios';
+  if (!push.validToken(token)) return bad(res, 'Invalid device token.');
+  await db.tx(async () => {
+    await db.run('DELETE FROM push_tokens WHERE token=?', [token]); // a device that switches accounts moves to the new one
+    await db.run('INSERT INTO push_tokens(token,user_id,platform) VALUES (?,?,?)', [token, req.session.userId, platform]);
+  });
+  res.status(201).json({ ok: true, enabled: push.enabled() });
+});
+app.post('/api/push/unregister', pushLimiter, auth, async (req, res) => {
+  if (!push.validToken(req.body?.token)) return bad(res, 'Invalid device token.');
+  await db.run('DELETE FROM push_tokens WHERE token=? AND user_id=?', [req.body.token, req.session.userId]); res.json({ ok: true });
+});
 app.get('/api/me', auth, async (req, res) => res.json({ ...(await userPayload(req.session.userId)), remember: !!req.session.remember, via: req.session.via || null }));
 
 // ---------- Profile ----------
@@ -373,7 +421,9 @@ const INVITE_SELECT = `SELECT i.*, s.name shop_name, s.address shop_address, s.l
   u.name creator_name, u.photo_url creator_photo, CASE WHEN u.suspended_at IS NULL THEN 0 ELSE 1 END creator_suspended,
   (SELECT COUNT(*) FROM invite_recipients r2 WHERE r2.invite_id=i.id AND r2.status='accepted') accepted_count
   FROM invites i JOIN shops s ON s.id=i.shop_id JOIN users u ON u.id=i.creator_id`;
-const going = (id) => db.all(`SELECT u.id,u.name,u.photo_url FROM invite_recipients r JOIN users u ON u.id=r.user_id WHERE r.invite_id=? AND r.status='accepted' AND u.suspended_at IS NULL`, [id]);
+// Attendee list; people blocked in either direction with the viewer are left out.
+const going = (id, me = 0) => db.all(`SELECT u.id,u.name,u.photo_url FROM invite_recipients r JOIN users u ON u.id=r.user_id WHERE r.invite_id=? AND r.status='accepted' AND u.suspended_at IS NULL
+  AND u.id NOT IN (SELECT blocked_id FROM blocks WHERE blocker_id=?) AND u.id NOT IN (SELECT blocker_id FROM blocks WHERE blocked_id=?)`, [id, me, me]);
 
 app.param('id', (req, res, next, id) => (isId(id) ? next() : bad(res, 'Not found.', 404)));
 const notBlocked = `AND u.suspended_at IS NULL AND i.creator_id NOT IN (SELECT blocked_id FROM blocks WHERE blocker_id=?) AND i.creator_id NOT IN (SELECT blocker_id FROM blocks WHERE blocked_id=?)`;
@@ -383,7 +433,7 @@ app.get('/api/invites/inbox', auth, async (req, res) => {
     WHERE r.user_id=? ${role ? 'AND i.role=?' : ''} AND i.starts_at >= ? ${notBlocked} ORDER BY i.starts_at`,
     [req.session.userId, ...(role ? [role] : []), oneDayAgo(), req.session.userId, req.session.userId]));
   const mine = await db.all('SELECT invite_id,status,distance_mi FROM invite_recipients WHERE user_id=?', [req.session.userId]);
-  res.json(await Promise.all(rows.map(async (i) => { const m = mine.find((x) => x.invite_id === i.id); return { ...i, my_status: m.status, distance_mi: m.distance_mi, going: await going(i.id) }; })));
+  res.json(await Promise.all(rows.map(async (i) => { const m = mine.find((x) => x.invite_id === i.id); return { ...i, my_status: m.status, distance_mi: m.distance_mi, going: await going(i.id, req.session.userId) }; })));
 });
 app.get('/api/invites/:id', auth, async (req, res) => {
   const i = await db.get(`${INVITE_SELECT} WHERE i.id=?`, [req.params.id]);
@@ -391,7 +441,7 @@ app.get('/api/invites/:id', auth, async (req, res) => {
   if (!i || (i.creator_id !== req.session.userId && !r)) return bad(res, 'Invite not found.', 404);
   if (i.creator_id !== req.session.userId && (i.creator_suspended || (await blockedWith(req.session.userId)).has(i.creator_id))) return bad(res, 'Invite not found.', 404);
   const counts = await db.get(`SELECT COUNT(*) total, SUM(CASE WHEN status='declined' THEN 1 ELSE 0 END) declined, SUM(CASE WHEN status='pending' THEN 1 ELSE 0 END) pending FROM invite_recipients WHERE invite_id=?`, [i.id]);
-  res.json({ ...i, my_status: r?.status || 'host', distance_mi: r?.distance_mi, going: await going(i.id), counts });
+  res.json({ ...i, my_status: r?.status || 'host', distance_mi: r?.distance_mi, going: await going(i.id, req.session.userId), counts });
 });
 app.post('/api/invites/:id/rsvp', auth, async (req, res) => {
   const status = req.body?.status;
@@ -413,7 +463,7 @@ app.get('/api/meetups', auth, async (req, res) => {
   const me = req.session.userId;
   const created = (await db.all(`${INVITE_SELECT} WHERE i.creator_id=?`, [me])).map((i) => ({ ...i, relation: 'host' }));
   const accepted = (await db.all(`${INVITE_SELECT} JOIN invite_recipients r ON r.invite_id=i.id WHERE r.user_id=? AND r.status='accepted'`, [me])).map((i) => ({ ...i, relation: 'attending' }));
-  const now = Date.now(), all = await Promise.all([...created, ...accepted].map(async (i) => ({ ...i, going: await going(i.id) })));
+  const now = Date.now(), all = await Promise.all([...created, ...accepted].map(async (i) => ({ ...i, going: await going(i.id, req.session.userId) })));
   res.json({
     upcoming: all.filter((i) => new Date(i.starts_at) >= now).sort((a, b) => a.starts_at.localeCompare(b.starts_at)),
     past: all.filter((i) => new Date(i.starts_at) < now).sort((a, b) => b.starts_at.localeCompare(a.starts_at)),
@@ -422,7 +472,9 @@ app.get('/api/meetups', auth, async (req, res) => {
 
 // ---------- Notifications ----------
 app.get('/api/notifications', auth, async (req, res) =>
-  res.json(await db.all('SELECT * FROM notifications WHERE user_id=? ORDER BY id DESC LIMIT 50', [req.session.userId])));
+  res.json(await db.all(`SELECT * FROM notifications WHERE user_id=? AND (invite_id IS NULL OR invite_id NOT IN (SELECT id FROM invites WHERE
+    creator_id IN (SELECT blocked_id FROM blocks WHERE blocker_id=?) OR creator_id IN (SELECT blocker_id FROM blocks WHERE blocked_id=?))) ORDER BY id DESC LIMIT 50`,
+  [req.session.userId, req.session.userId, req.session.userId])));
 app.post('/api/notifications/read', auth, async (req, res) => {
   await db.run('UPDATE notifications SET is_read=1 WHERE user_id=?', [req.session.userId]); res.json({ ok: true });
 });
@@ -593,9 +645,13 @@ app.post('/api/users/:id/block', auth, async (req, res) => {
   if (!(await db.get('SELECT id FROM users WHERE id=?', [id]))) return bad(res, 'User not found.', 404);
   await db.tx(async () => {
     await db.run('INSERT INTO blocks(blocker_id,blocked_id) VALUES (?,?) ON CONFLICT DO NOTHING', [me, id]);
-    // Drop pending invitations between the two people in either direction.
-    await db.run("DELETE FROM invite_recipients WHERE status='pending' AND user_id=? AND invite_id IN (SELECT id FROM invites WHERE creator_id=?)", [me, id]);
-    await db.run("DELETE FROM invite_recipients WHERE status='pending' AND user_id=? AND invite_id IN (SELECT id FROM invites WHERE creator_id=?)", [id, me]);
+    // No further contact: drop pending invitations between the two people in either direction, and any RSVP to an
+    // upcoming meetup hosted by the other person (past meetups stay as history).
+    const upcoming = new Date(Date.now() - 3 * 3600e3).toISOString();
+    for (const [a, b] of [[me, id], [id, me]]) {
+      await db.run("DELETE FROM invite_recipients WHERE status='pending' AND user_id=? AND invite_id IN (SELECT id FROM invites WHERE creator_id=?)", [a, b]);
+      await db.run("DELETE FROM invite_recipients WHERE user_id=? AND invite_id IN (SELECT id FROM invites WHERE creator_id=? AND starts_at>=?)", [a, b, upcoming]);
+    }
   });
   res.json({ ok: true });
 });
@@ -604,6 +660,18 @@ app.delete('/api/users/:id/block', auth, async (req, res) => {
 });
 app.get('/api/blocks', auth, async (req, res) =>
   res.json(await db.all('SELECT u.id,u.name FROM blocks b JOIN users u ON u.id=b.blocked_id WHERE b.blocker_id=? ORDER BY u.name', [req.session.userId])));
+// Member profile card (name, photo, topics, recent photos). Not shown across a block, except a stub so the blocker can unblock.
+app.get('/api/users/:id', auth, async (req, res) => {
+  const id = Number(req.params.id), me = req.session.userId;
+  const u = await db.get('SELECT id,name,photo_url,created_at,suspended_at FROM users WHERE id=?', [id]);
+  if (!u || u.suspended_at) return bad(res, 'Member not found.', 404);
+  const byMe = !!(await db.get('SELECT 1 AS x FROM blocks WHERE blocker_id=? AND blocked_id=?', [me, id]));
+  if (!byMe && (await blockedWith(me)).has(id)) return bad(res, 'Member not found.', 404);
+  if (byMe) return res.json({ id: u.id, name: u.name, blocked: true, is_me: false, topics: [], posts: [] });
+  res.json({ id: u.id, name: u.name, photo_url: u.photo_url, member_since: String(u.created_at || '').slice(0, 7), blocked: false, is_me: id === me,
+    topics: await db.all('SELECT label,role FROM topics WHERE user_id=? ORDER BY role,label', [id]),
+    posts: await db.all(`SELECT p.id,'/img/'||p.image_id AS image_url,p.caption FROM posts p WHERE p.user_id=? AND p.hidden_at IS NULL ORDER BY p.id DESC LIMIT 9`, [id]) });
+});
 app.post('/api/users/:id/report', auth, reportLimiter, async (req, res) => {
   const id = Number(req.params.id), me = req.session.userId, reason = str(req.body?.reason, 1000);
   const inviteId = isId(req.body?.invite_id) ? Number(req.body.invite_id) : null;

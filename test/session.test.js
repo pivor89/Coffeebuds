@@ -28,7 +28,7 @@ let n = 0;
 const email = () => `sess${Date.now()}${n++}@example.org`;
 
 test('signup without "keep me signed in" sets a browser-session cookie (no Max-Age/Expires)', async () => {
-  const r = await post('/api/signup', { email: email(), password: 'password123', name: 'Tab' });
+  const r = await post('/api/signup', { email: email(), password: 'password123', name: 'Tab', accept_terms: true });
   assert.equal(r.status, 201);
   const c = sidCookie(r); assert.ok(c, 'cb.sid cookie set');
   assert.doesNotMatch(c, /Max-Age/i); assert.doesNotMatch(c, /Expires/i);
@@ -39,7 +39,7 @@ test('signup without "keep me signed in" sets a browser-session cookie (no Max-A
 });
 
 test('signup with remember=true sets a persistent 14-day cookie', async () => {
-  const r = await post('/api/signup', { email: email(), password: 'password123', name: 'Keep', remember: true });
+  const r = await post('/api/signup', { email: email(), password: 'password123', name: 'Keep', remember: true, accept_terms: true });
   assert.equal(r.status, 201);
   const c = sidCookie(r);
   assertPersistent14d(c);
@@ -47,7 +47,7 @@ test('signup with remember=true sets a persistent 14-day cookie', async () => {
 
 test('login cookie: session-only when remember is off, 14-day expiry when on; logout clears it', async () => {
   const e = email();
-  assert.equal((await post('/api/signup', { email: e, password: 'password123', name: 'L' })).status, 201);
+  assert.equal((await post('/api/signup', { email: e, password: 'password123', name: 'L', accept_terms: true })).status, 201);
   for (const remember of [undefined, false, 'true', 1]) {
     const r = await post('/api/login', { email: e, password: 'password123', ...(remember === undefined ? {} : { remember }) });
     assert.equal(r.status, 200);
@@ -123,7 +123,7 @@ const meWith = (headers, cookie) => fetch(base + '/api/me', { headers: { ...head
 
 test('app login uses its own persistent cb.app cookie and never authenticates a website tab', async () => {
   const e = email();
-  const r = await fetch(base + '/api/signup', { method: 'POST', headers: APP, body: JSON.stringify({ email: e, password: 'password123', name: 'App', remember: true }) });
+  const r = await fetch(base + '/api/signup', { method: 'POST', headers: APP, body: JSON.stringify({ email: e, password: 'password123', name: 'App', remember: true, accept_terms: true }) });
   assert.equal(r.status, 201);
   assert.equal(sidCookie(r), undefined, 'no website cookie from an app login');
   const c = appCookie(r); assert.ok(c, 'cb.app set'); assertPersistent14d(c);
@@ -138,7 +138,7 @@ test('app login uses its own persistent cb.app cookie and never authenticates a 
 
 test('website session records via=web; browser logout does not end the app session', async () => {
   const e = email();
-  assert.equal((await post('/api/signup', { email: e, password: 'password123', name: 'Both' })).status, 201);
+  assert.equal((await post('/api/signup', { email: e, password: 'password123', name: 'Both', accept_terms: true })).status, 201);
   const w = await post('/api/login', { email: e, password: 'password123', remember: true });
   const wc = pair(sidCookie(w));
   assert.equal((await (await meWith(H, wc)).json()).via, 'web');

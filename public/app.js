@@ -34,8 +34,49 @@ async function shrinkImage(file, max) {
   if (!blob) throw new Error("Couldn't process that photo.");
   return blob;
 }
+// ---------- iOS app (Capacitor) native features ----------
+// window.Capacitor is injected by the native shell (ios-app/); on the website none of this runs.
+const nativePlugin = (name) => (isNativeApp() ? window.Capacitor?.Plugins?.[name] : null);
+// Native camera / photo-library picker. Returns a Blob (JPEG) or null if the person cancelled.
+async function nativePhoto(max) {
+  const Camera = nativePlugin('Camera'); if (!Camera) return null;
+  try {
+    const p = await Camera.getPhoto({ resultType: 'base64', source: 'PROMPT', quality: 85, width: max, height: max, correctOrientation: true,
+      saveToGallery: false, promptLabelHeader: 'Add a photo', promptLabelPhoto: 'Choose from library', promptLabelPicture: 'Take photo', promptLabelCancel: 'Cancel' });
+    const bin = atob(p.base64String || ''); const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new Blob([bytes], { type: 'image/' + (p.format === 'png' ? 'png' : 'jpeg') });
+  } catch (e) {
+    if (/cancel/i.test(e?.message || '')) return null;
+    if (/denied|permission/i.test(e?.message || '')) throw new Error('CoffeeBuds needs photo access. You can allow it in Settings → CoffeeBuds.');
+    throw new Error("Couldn't open the camera.");
+  }
+}
+// Push notifications: ask once after sign-in, send the APNs device token to the server, open the invite when a push is tapped.
+const PUSH_KEY = 'cb_push_token';
+let pushStarted = false;
+async function setupPush() {
+  const Push = nativePlugin('PushNotifications'); if (!Push || pushStarted || !me) return; pushStarted = true;
+  try {
+    await Push.removeAllListeners?.();
+    Push.addListener('registration', ({ value }) => { try { localStorage.setItem(PUSH_KEY, value); } catch {} api('/push/register', { method: 'POST', body: { token: value, platform: 'ios' } }).catch(() => {}); });
+    Push.addListener('registrationError', () => {});
+    Push.addListener('pushNotificationActionPerformed', (a) => { const id = a?.notification?.data?.invite_id; location.hash = id ? '#/invite/' + id : '#/notifications'; });
+    Push.addListener('pushNotificationReceived', () => api('/me').then((u) => { me = u; setBadge(u.unread); }).catch(() => {}));
+    let perm = await Push.checkPermissions();
+    if (perm.receive === 'prompt' || perm.receive === 'prompt-with-rationale') perm = await Push.requestPermissions();
+    if (perm.receive === 'granted') await Push.register();
+  } catch { /* push is optional */ }
+}
+// On sign-out, detach this device from the account so it stops getting that account's pushes.
+async function teardownPush() {
+  pushStarted = false; let token = null; try { token = localStorage.getItem(PUSH_KEY); localStorage.removeItem(PUSH_KEY); } catch {}
+  if (token && me) await api('/push/unregister', { method: 'POST', body: { token } }).catch(() => {});
+  await nativePlugin('PushNotifications')?.removeAllListeners?.().catch?.(() => {});
+}
 // Permanent "Install app" control (uses window.cbInstall from pwa.js). variant: 'button' (profile) or 'link' (landing).
 function installControl(variant) {
+  if (isNativeApp()) return ''; // already the app
   const cls = variant === 'link' ? 'install-link' : 'btn ghost sm install-btn';
   return `<span class="install-slot" data-variant="${variant}"><button type="button" class="${cls}" data-install>📲 Install app</button></span>`;
 }
@@ -83,8 +124,12 @@ function defaultAuthRoute() { try { return localStorage.getItem(RETURNING_KEY) ?
 // Browsers that restore session cookies ("continue where you left off") are caught by a per-tab sessionStorage marker
 // set at login: no marker + a non-remembered session at startup => log out. The installed app always stays signed in.
 const ALIVE_KEY = 'cb_tab_alive';
+// The iOS app is a Capacitor shell that loads this site; it counts as the installed app (own persistent cb.app login).
+function isNativeApp() {
+  try { return !!window.Capacitor?.isNativePlatform?.() || /CoffeeBudsApp\//.test(navigator.userAgent || ''); } catch { return false; }
+}
 function isStandalone() {
-  try { return window.matchMedia('(display-mode: standalone)').matches || window.matchMedia('(display-mode: fullscreen)').matches || navigator.standalone === true; }
+  try { return isNativeApp() || window.matchMedia('(display-mode: standalone)').matches || window.matchMedia('(display-mode: fullscreen)').matches || navigator.standalone === true; }
   catch { return false; }
 }
 function markTabAlive() { try { sessionStorage.setItem(ALIVE_KEY, '1'); } catch {} }
@@ -123,7 +168,7 @@ async function enforceSignOutOnClose() {
 // ---------- Router ----------
 // Views a logged-out visitor may open. Logged-in members visiting any of them go to #/inbox.
 const PUBLIC_ROUTES = ['login', 'signup', 'peek'];
-const routes = { login: authView('login'), signup: authView('signup'), peek: peekView, inbox, wall, admin: adminView, new: newMeetup, meetups, profile, notifications, invite: inviteDetail };
+const routes = { login: authView('login'), signup: authView('signup'), peek: peekView, inbox, wall, admin: adminView, new: newMeetup, meetups, profile, notifications, invite: inviteDetail, user: userView };
 // Logged-out landing that can be drawn before any API call: an explicit #/signup or #/login, or a first-time device on the
 // default route. Returns the view name to draw immediately, or null when we must check the session first.
 function instantAuthView(name) {
@@ -171,12 +216,13 @@ async function router() {
   }
   if (me && PUBLIC_ROUTES.includes(name)) return (location.hash = '#/inbox');
   await paint(name, arg);
+  if (me) setupPush();
   if (me) api('/me').then((u) => { me = u; setBadge(u.unread); }).catch(() => {});
 }
 addEventListener('hashchange', router);
 document.addEventListener('click', async (e) => {
   const lo = e.target.closest('[data-logout]'); if (!lo) return;
-  e.preventDefault(); await api('/logout', { method: 'POST' }).catch(() => {}); clearTabAlive(); me = null; setBadge(0); location.hash = '#/login'; toast('Signed out. See you soon ☕');
+  e.preventDefault(); await teardownPush(); await api('/logout', { method: 'POST' }).catch(() => {}); clearTabAlive(); me = null; setBadge(0); location.hash = '#/login'; toast('Signed out. See you soon ☕');
 });
 setInterval(() => me && api('/me').then((u) => { me = u; setBadge(u.unread); }).catch(() => {}), 30000);
 
@@ -221,6 +267,8 @@ function authView(mode) {
         ${field('password', 'Password', `type="password" autocomplete="${isUp ? 'new-password' : 'current-password'}" minlength="${isUp ? 8 : 1}" maxlength="128" required${isUp ? ' placeholder="At least 8 characters"' : ''}`)}
         ${isStandalone() ? '' : `<label class="check keep-signed-in" for="remember"><input id="remember" type="checkbox"> <span>Keep me signed in</span></label>
         <p class="small muted keep-hint">Otherwise you're signed out when you close this tab.</p>`}
+        ${isUp ? `<label class="check terms-check" for="terms"><input id="terms" type="checkbox" aria-describedby="termsErr"> <span>I'm 18 or older and agree to the <a href="/terms" target="_blank" rel="noopener">Terms of Use</a> and <a href="/terms#guidelines" target="_blank" rel="noopener">Community Guidelines</a>, which have zero tolerance for objectionable content or abusive behavior. See our <a href="/privacy" target="_blank" rel="noopener">Privacy Policy</a>.</span></label>
+        <div class="field-err" id="termsErr" role="alert"></div>` : ''}
         <button class="btn block" type="submit" id="authBtn">${isUp ? 'Sign up free' : 'Log in'}</button>
         <p class="small muted" style="text-align:center;margin-top:16px">${isUp ? 'Already a member? <a href="#/login" data-to-login>Log in</a>' : 'New here? <a href="#/signup">Create an account</a>'}</p>
         ${isUp ? '' : `<p class="small muted install-row" style="text-align:center;margin-top:6px">${installControl('link')}</p>`}
@@ -245,7 +293,8 @@ function authView(mode) {
       const remember = isStandalone() || !!$('#remember')?.checked;
       const body = { email: $('#email').value, password: $('#password').value, name: $('#name')?.value, remember };
       const errs = validateAuth({ isUp, ...body });
-      for (const k of ['name', 'email', 'password']) {
+      if (isUp) { body.accept_terms = !!$('#terms')?.checked; if (!body.accept_terms) errs.terms = 'Please agree to the Terms of Use and Community Guidelines.'; }
+      for (const k of ['name', 'email', 'password', 'terms']) {
         const inp = $('#' + k, form), out = $('#' + k + 'Err', form); if (!inp) continue;
         inp.toggleAttribute('aria-invalid', !!errs[k]); if (out) out.textContent = errs[k] || '';
       }
@@ -324,7 +373,7 @@ function inviteCard(i, { actions = true } = {}) {
     ${avatar({ name: i.creator_name, photo_url: i.creator_photo })}
     <div><div class="row" style="gap:8px">${roleBadge(i.role)}${st && st !== 'host' ? `<span class="pill status-${st}">${st}</span>` : ''}${i.relation ? `<span class="pill status-pending">${i.relation === 'host' ? 'Hosting' : 'Attending'}</span>` : ''}</div>
       <h3 style="margin:8px 0 0"><a href="#/invite/${i.id}" style="color:inherit;text-decoration:none">${esc(i.topic_label)}</a></h3>
-      <div class="small muted">${esc(i.creator_name)} ${i.role === 'learn' ? 'wants to learn this' : 'can teach this'}</div>
+      <div class="small muted">${i.creator_id && i.creator_id !== me?.id ? `<a href="#/user/${i.creator_id}">${esc(i.creator_name)}</a>` : esc(i.creator_name)} ${i.role === 'learn' ? 'wants to learn this' : 'can teach this'}</div>
       <div class="meta"><span>☕ ${esc(i.shop_name)}</span><span>🗓 ${fmtDate(i.starts_at)}</span>${i.distance_mi != null ? `<span>📍 ${i.distance_mi} mi from you</span>` : ''}${(st === 'host' || i.relation === 'host') && i.radius_mi ? `<span>🎯 Within ${i.radius_mi} mi</span>` : ''}<span>👥 ${i.accepted_count}/${i.max_attendees} going</span></div>
       ${i.note ? `<div class="note">“${esc(i.note)}”</div>` : ''}
       ${i.going?.length ? `<div class="row small muted" style="margin-top:10px"><div class="avatars">${i.going.slice(0, 5).map((g) => avatar(g)).join('')}</div>${i.going.map((g) => esc(g.name.split(' ')[0])).join(', ')} going</div>` : ''}
@@ -363,7 +412,7 @@ async function inviteDetail(id) {
   app.innerHTML = `<a href="#/inbox" class="small">← Back</a><div class="stack" style="margin-top:12px">${inviteCard(i)}
     <div class="card"><h3>Where</h3><p class="muted">${esc(i.shop_name)}${i.shop_address ? ' · ' + esc(i.shop_address) : ''}</p><div class="map" id="dmap"></div>
     ${i.my_status === 'host' ? `<p class="small muted" style="margin-top:12px">Invited ${i.counts.total} within ${esc(miles(i.radius_mi ?? RADIUS_MAX))} · ${i.going.length} going · ${i.counts.declined || 0} declined · ${i.counts.pending || 0} pending</p>` : ''}</div>
-    ${i.creator_id !== me.id ? `<div class="card"><h3>Hosted by ${esc(i.creator_name)}</h3><p class="small muted">Something off? Blocking hides you from each other; reports go to the CoffeeBuds team.</p>
+    ${i.creator_id !== me.id ? `<div class="card"><h3>Hosted by <a href="#/user/${i.creator_id}">${esc(i.creator_name)}</a></h3><p class="small muted">Something off? Blocking hides you from each other; reports go to the CoffeeBuds team.</p>
       <div class="row" style="gap:8px"><button class="btn ghost sm" id="block">Block ${esc(i.creator_name.split(' ')[0])}</button><button class="btn ghost sm" id="report">Report</button></div></div>` : ''}
     ${SAFETY}</div>`;
   $('#block')?.addEventListener('click', async () => {
@@ -505,23 +554,51 @@ async function profile() {
      <div class="radius-box" style="margin-bottom:16px">${rangeField('maxDist', me.max_distance_mi ?? RADIUS_MAX, 'Only invite me to meetups within __')}
        <p class="small muted" style="margin:6px 0 0">Measured from the coffee shop to your home location. Hosts choose their own radius too — you're only invited when you're inside both.</p></div>
      <div class="row between"><button class="btn" type="submit">Save profile</button><button type="button" class="btn ghost sm" data-logout>Sign out</button></div>
-     <div class="install-card"><div><b>CoffeeBuds on your phone</b><div class="small muted">Add it to your home screen for one-tap coffee plans.</div></div>${installControl('button')}</div></form>
+     ${isNativeApp() ? '' : `<div class="install-card"><div><b>CoffeeBuds on your phone</b><div class="small muted">Add it to your home screen for one-tap coffee plans.</div></div>${installControl('button')}</div>`}</form>
    <div class="card"><h3>Your topics</h3><p class="small muted">Free text is fine — we match case-insensitively.</p>
      <form id="tf" class="row" style="flex-wrap:nowrap;margin:12px 0"><input id="tnew" placeholder="e.g. Sourdough baking" maxlength="60">
        <select id="trole" style="width:auto"><option value="learn">Want to learn</option><option value="teach">Can teach</option></select><button class="btn sm">Add</button></form>
      <div id="tlist"></div><button class="btn caramel block" id="tsave" style="margin-top:16px">Save topics</button></div>
    <div class="card"><h3>Blocked people</h3><div id="blist" class="small muted">Loading…</div>
-     <p class="small muted" style="margin-top:10px">Your exact home coordinates are never shown to others; we only use them (rounded to about 1 km) to match nearby invites.</p></div></div>`;
+     <p class="small muted" style="margin-top:10px">Your exact home coordinates are never shown to others; we only use them (rounded to about 1 km) to match nearby invites.</p></div>
+   <div class="card account-card" id="account"><h3>Account</h3>
+     <p class="small muted">Signed in as ${esc(me.email)}. <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href="/support">Support</a></p>
+     <div class="row between" style="margin-top:12px;align-items:center"><span class="small muted">Deleting your account removes all of your data right away.</span>
+       <button type="button" class="btn danger sm" id="delAcct">Delete account</button></div></div></div>
+  <dialog class="dlg" id="delDlg" aria-labelledby="delTitle"><form id="delForm" novalidate>
+    <h2 id="delTitle">Delete your account?</h2>
+    <p class="small">This permanently deletes your profile and photo, your topics, the meetups you host (and their RSVPs), your posts and photos, notifications, blocks and reports, and signs you out everywhere. <b>This can't be undone.</b></p>
+    <div class="field"><label for="delPw">Enter your password to confirm</label><input id="delPw" type="password" autocomplete="current-password" maxlength="128" required></div>
+    <div id="delErr" class="field-err" role="alert"></div>
+    <div class="row between" style="margin-top:16px"><button type="button" class="btn ghost sm" id="delCancel">Cancel</button><button type="submit" class="btn danger sm" id="delGo">Delete my account permanently</button></div>
+  </form></dialog>`;
   bindInstall(app);
   const maxDist = bindRange('maxDist');
-  $('#photoPick').onclick = (e) => { e.preventDefault(); $('#photoFile').click(); };
-  $('#photoFile').onchange = async () => {
-    const f = $('#photoFile').files[0]; if (!f) return; $('#photoMsg').textContent = 'Uploading…';
-    try { me = await upload('/profile/photo', await shrinkImage(f, 512)); toast('Photo updated'); profile(); } catch (e) { $('#photoMsg').textContent = ''; toast(e.message); }
+  const setPhoto = async (f) => { if (!f) return; $('#photoMsg').textContent = 'Uploading…';
+    try { me = await upload('/profile/photo', await shrinkImage(f, 512)); toast('Photo updated'); profile(); } catch (e) { $('#photoMsg').textContent = ''; toast(e.message); } };
+  // In the iOS app, use the native camera / photo library sheet; on the web, the file picker.
+  const pickPhoto = async (e) => { e.preventDefault(); if (!nativePlugin('Camera')) return $('#photoFile').click();
+    try { await setPhoto(await nativePhoto(1024)); } catch (err) { toast(err.message); } };
+  $('#photoPick').onclick = pickPhoto;
+  if (nativePlugin('Camera')) app.querySelector('.avatar-upload').addEventListener('click', pickPhoto);
+  $('#photoFile').onchange = () => setPhoto($('#photoFile').files[0]);
+  const dlg = $('#delDlg');
+  $('#delAcct').onclick = () => { $('#delErr').textContent = ''; $('#delPw').value = ''; dlg.showModal ? dlg.showModal() : dlg.setAttribute('open', ''); $('#delPw').focus(); };
+  $('#delCancel').onclick = () => (dlg.close ? dlg.close() : dlg.removeAttribute('open'));
+  $('#delForm').onsubmit = async (e) => {
+    e.preventDefault(); const pw = $('#delPw').value;
+    if (!pw) { $('#delErr').textContent = 'Enter your password to confirm.'; return $('#delPw').focus(); }
+    const go = $('#delGo'); go.disabled = true; go.textContent = 'Deleting…';
+    try {
+      await api('/account', { method: 'DELETE', body: { password: pw } });
+      try { localStorage.removeItem(PUSH_KEY); } catch {}
+      pushStarted = false; await nativePlugin('PushNotifications')?.removeAllListeners?.().catch?.(() => {});
+      dlg.close?.(); clearTabAlive(); me = null; setBadge(0); location.hash = '#/signup'; toast('Your account and data were deleted.');
+    } catch (err) { $('#delErr').textContent = err.message; go.disabled = false; go.textContent = 'Delete my account permanently'; }
   };
   $('#photoDel')?.addEventListener('click', async (e) => { e.preventDefault(); try { me = await api('/profile/photo', { method: 'DELETE' }); toast('Photo removed'); profile(); } catch (err) { toast(err.message); } });
   const drawBlocks = async () => { const l = await api('/blocks').catch(() => []); const el = $('#blist'); if (!el) return;
-    el.innerHTML = l.length ? l.map((b) => `<div class="row between" style="margin:6px 0"><span>${esc(b.name)}</span><button class="btn ghost sm" data-unblock="${b.id}">Unblock</button></div>`).join('') : 'Nobody — block someone from an invite page.';
+    el.innerHTML = l.length ? l.map((b) => `<div class="row between" style="margin:6px 0"><span>${esc(b.name)}</span><button class="btn ghost sm" data-unblock="${b.id}">Unblock</button></div>`).join('') : 'Nobody. You can block someone from their profile, a meetup they host, or one of their photos.';
     el.querySelectorAll('[data-unblock]').forEach((x) => (x.onclick = async () => { await api(`/users/${x.dataset.unblock}/block`, { method: 'DELETE' }).catch((e) => toast(e.message)); drawBlocks(); })); };
   drawBlocks();
   const drawTopics = () => {
@@ -558,8 +635,8 @@ const postCard = (p) => `<figure class="post" data-post="${p.id}">
   <img src="${esc(p.image_url)}" alt="${esc(p.caption || 'Coffee meetup photo')}" loading="lazy" ${p.width ? `width="${p.width}" height="${p.height}"` : ''}>
   <figcaption>${p.caption ? `<p class="cap">${esc(p.caption)}</p>` : ''}
     ${p.shop_name || p.invite_topic ? `<div class="tags">${p.invite_topic ? `<span class="pill status-pending">${esc(p.invite_topic)}</span>` : ''}${p.shop_name ? `<span class="small muted">☕ ${esc(p.shop_name)}</span>` : ''}</div>` : ''}
-    <div class="by">${avatar({ name: p.user_name, photo_url: p.user_photo })}<span class="small"><b>${esc(p.user_name)}</b> · <span class="muted">${ago(p.created_at)}</span></span>
-      ${p.mine ? `<button class="linkbtn" data-delpost="${p.id}">Delete</button>` : `<button class="linkbtn" data-reportpost="${p.id}">Report</button>`}</div></figcaption></figure>`;
+    <div class="by">${p.mine ? avatar({ name: p.user_name, photo_url: p.user_photo }) : `<a href="#/user/${p.user_id}" class="by-link" aria-label="${esc(p.user_name)}'s profile">${avatar({ name: p.user_name, photo_url: p.user_photo })}</a>`}<span class="small"><b>${p.mine ? esc(p.user_name) : `<a href="#/user/${p.user_id}" class="by-name">${esc(p.user_name)}</a>`}</b> · <span class="muted">${ago(p.created_at)}</span></span>
+      ${p.mine ? `<button class="linkbtn" data-delpost="${p.id}">Delete</button>` : `<span class="post-actions"><button class="linkbtn" data-reportpost="${p.id}">Report</button><button class="linkbtn" data-blockuser="${p.user_id}" data-name="${esc(p.user_name)}">Block</button></span>`}</div></figcaption></figure>`;
 async function wall() {
   let next = null, loading = false, blob = null, preview = null;
   const [first, mine] = await Promise.all([api('/posts?limit=12'), api('/meetups').catch(() => ({ upcoming: [], past: [] }))]);
@@ -573,11 +650,14 @@ async function wall() {
       <button class="btn caramel" id="pbtn" type="submit" disabled>Share photo</button></div></div></form>
   <div class="wall" id="wall">${first.items.map(postCard).join('')}</div>
   <div id="wallEnd">${first.items.length ? '' : empty('📸', 'No photos yet', 'Snap a picture at your next coffee meetup and be the first to share it.')}</div>`;
-  const pick = async () => { const f = $('#pfile').files[0]; if (!f) return;
+  const pick = async (file) => { const f = file instanceof Blob ? file : $('#pfile').files[0]; if (!f) return;
     try { $('#drop').classList.add('busy'); blob = await shrinkImage(f, 1600); if (preview) URL.revokeObjectURL(preview); preview = URL.createObjectURL(blob);
       $('#drop').innerHTML = `<img src="${preview}" alt="Preview"><span class="change">Change</span>`; $('#drop').append($('#pfile') || Object.assign(document.createElement('input'), { type: 'file', id: 'pfile', accept: 'image/*', hidden: true }));
       $('#pfile').onchange = pick; $('#pbtn').disabled = false; } catch (e) { toast(e.message); } finally { $('#drop').classList.remove('busy'); } };
   $('#pfile').onchange = pick;
+  // iOS app: the native camera / photo-library sheet instead of the web file picker.
+  if (nativePlugin('Camera')) $('#drop').addEventListener('click', async (e) => { e.preventDefault();
+    try { const b = await nativePhoto(2048); if (b) await pick(b); } catch (err) { toast(err.message); } });
   $('#cap').oninput = () => ($('#capn').textContent = $('#cap').value.length + '/280');
   $('#pf').onsubmit = async (e) => {
     e.preventDefault(); if (!blob) return toast('Add a photo first.');
@@ -596,12 +676,45 @@ async function wall() {
     app.querySelectorAll('[data-reportpost]').forEach((b) => (b.onclick = async () => { const reason = prompt("What's wrong with this photo?"); if (reason == null) return;
       if (!reason.trim()) return toast('Please describe the problem.');
       try { await api(`/posts/${b.dataset.reportpost}/report`, { method: 'POST', body: { reason: reason.slice(0, 1000) } }); toast('Thanks — reported.'); } catch (e) { toast(e.message); } }));
+    app.querySelectorAll('[data-blockuser]').forEach((b) => (b.onclick = async () => {
+      if (!confirm(`Block ${b.dataset.name}? You won't see each other's photos or meetups, and they can't invite you.`)) return;
+      try { await api(`/users/${b.dataset.blockuser}/block`, { method: 'POST' }); app.querySelectorAll(`[data-blockuser="${b.dataset.blockuser}"]`).forEach((x) => x.closest('.post')?.remove()); toast('Blocked.'); } catch (e) { toast(e.message); } }));
   }
   bindPosts();
   const more = async () => { if (loading || !next || !document.body.contains($('#wall'))) return; loading = true;
     try { const r = await api(`/posts?limit=12&before=${next}`); next = r.next_before; $('#wall').insertAdjacentHTML('beforeend', r.items.map(postCard).join('')); bindPosts(); } catch (e) { toast(e.message); } finally { loading = false; } };
   const sentinel = document.createElement('div'); sentinel.style.height = '1px'; $('#wallEnd').after(sentinel);
   new IntersectionObserver((es, ob) => { if (!document.body.contains(sentinel)) return ob.disconnect(); if (es[0].isIntersecting) more(); }, { rootMargin: '600px' }).observe(sentinel);
+}
+
+// ---------- Member profile (#/user/:id): photos, topics, block / report ----------
+async function userView(id) {
+  const u = await api('/users/' + id);
+  if (u.is_me) return (location.hash = '#/profile');
+  const back = '<a href="#" class="small" data-back>← Back</a>';
+  const tl = (r) => u.topics.filter((t) => t.role === r);
+  app.innerHTML = u.blocked ? `${back}<div class="stack" style="margin-top:12px">${empty('🚫', `You blocked ${esc(u.name)}`, "You don't see each other's meetups or photos, and they can't invite you.", `<button class="btn ghost sm" id="unblock">Unblock</button>`)}</div>`
+    : `${back}<div class="stack" style="margin-top:12px"><div class="card member">
+      <div class="row" style="gap:16px">${avatar(u, 'lg')}<div><h1 style="margin:0">${esc(u.name)}</h1>${u.member_since ? `<div class="small muted">Member since ${esc(new Date(u.member_since + '-01T12:00:00Z').toLocaleDateString([], { month: 'long', year: 'numeric' }))}</div>` : ''}</div></div>
+      ${u.topics.length ? `<p class="small" style="font-weight:600;margin:16px 0 6px">📖 Wants to learn</p><div class="chips">${tl('learn').map((t) => `<span class="chip learn">${esc(t.label)}</span>`).join('') || '<span class="small muted">None yet</span>'}</div>
+      <p class="small" style="font-weight:600;margin:12px 0 6px">🎓 Can teach</p><div class="chips">${tl('teach').map((t) => `<span class="chip teach">${esc(t.label)}</span>`).join('') || '<span class="small muted">None yet</span>'}</div>` : ''}</div>
+    ${u.posts.length ? `<div class="section-title"><h2>Photos</h2><span class="small muted">${u.posts.length}</span></div><div class="member-photos">${u.posts.map((p) => `<figure><img src="${esc(p.image_url)}" alt="${esc(p.caption || 'Coffee meetup photo')}" loading="lazy"><button class="linkbtn" data-reportpost="${p.id}">Report photo</button></figure>`).join('')}</div>` : ''}
+    <div class="card"><h3>Safety</h3><p class="small muted">Blocking hides you from each other and stops them from inviting you. Reports go to the CoffeeBuds team and are reviewed within 24 hours.</p>
+      <div class="row" style="gap:8px"><button class="btn ghost sm" id="block">Block ${esc(u.name.split(' ')[0])}</button><button class="btn ghost sm" id="report">Report ${esc(u.name.split(' ')[0])}</button></div></div></div>`;
+  app.querySelector('[data-back]').onclick = (e) => { e.preventDefault(); history.length > 1 ? history.back() : (location.hash = '#/inbox'); };
+  $('#unblock')?.addEventListener('click', async () => { try { await api(`/users/${u.id}/block`, { method: 'DELETE' }); toast('Unblocked.'); userView(id); } catch (e) { toast(e.message); } });
+  $('#block')?.addEventListener('click', async () => {
+    if (!confirm(`Block ${u.name}? You won't see each other's photos or meetups, and they can't invite you.`)) return;
+    try { await api(`/users/${u.id}/block`, { method: 'POST' }); toast('Blocked.'); userView(id); } catch (e) { toast(e.message); }
+  });
+  $('#report')?.addEventListener('click', async () => {
+    const reason = prompt(`Report ${u.name}: what happened? (required)`); if (reason == null) return;
+    if (!reason.trim()) return toast('Please describe what happened.');
+    try { await api(`/users/${u.id}/report`, { method: 'POST', body: { reason: reason.slice(0, 1000) } }); toast('Thanks — your report was sent.'); } catch (e) { toast(e.message); }
+  });
+  app.querySelectorAll('[data-reportpost]').forEach((b) => (b.onclick = async () => { const reason = prompt("What's wrong with this photo?"); if (reason == null) return;
+    if (!reason.trim()) return toast('Please describe the problem.');
+    try { await api(`/posts/${b.dataset.reportpost}/report`, { method: 'POST', body: { reason: reason.slice(0, 1000) } }); toast('Thanks — reported.'); } catch (e) { toast(e.message); } }));
 }
 
 // ---------- Admin (moderation) ----------
