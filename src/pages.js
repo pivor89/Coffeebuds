@@ -44,7 +44,7 @@ const privacy = () => layout({ title: 'Privacy Policy', active: '/privacy',
 <ul>
 <li><b>Account details:</b> your email address, your name, and your password (stored only as a salted bcrypt hash; we never see it).</li>
 <li><b>Profile:</b> an optional profile photo, the topics you want to learn or can teach, and your match distance.</li>
-<li><b>Approximate location:</b> the area you choose (a typed place or, if you allow it, your device location). It is stored rounded to about 1 km (0.6 mi) and used only to match you with meetups nearby. We never store your exact position or track your location in the background.</li>
+<li><b>Approximate location:</b> your 5-digit ZIP code and the approximate center point of that ZIP code area (rounded to about 1 km / 0.6 mi), used only to match you with meetups nearby. We never ask for your street address, never use your device's GPS, and never track your location in the background.</li>
 <li><b>Meetups:</b> invites you create (topic, coffee shop, time, note, group size), who was invited, and RSVPs.</li>
 <li><b>Photos and captions</b> you post to the photo wall. Photos are re-encoded on upload, which removes hidden metadata such as GPS coordinates.</li>
 <li><b>Safety records:</b> people you block and reports you send or that are made about your content.</li>
@@ -64,7 +64,7 @@ const privacy = () => layout({ title: 'Privacy Policy', active: '/privacy',
 <p>We don't use your data for advertising, profiling or automated decisions with legal effects, and we don't sell or rent it to anyone.</p>
 
 <h2>What other members see</h2>
-<p>Members see your name, profile photo, topics, the meetups you host or join, and the photos you post. Your email address, password and home location are never shown. Distances are shown as rounded miles.</p>
+<p>Members see your name, profile photo, topics, the meetups you host or join, and the photos you post. Your email address, password and ZIP code are never shown. Distances are shown as rounded miles.</p>
 
 <h2>Service providers</h2>
 <p>We use a few providers to run CoffeeBuds. They process data only on our behalf:</p>
@@ -154,7 +154,7 @@ const terms = () => layout({ title: 'Terms of Use & Community Guidelines', activ
 const faq = [
   ['What is CoffeeBuds?', 'A way to swap skills with locals over coffee. Add what you want to learn and what you can teach, then create a meetup at a nearby coffee shop. CoffeeBuds invites members whose topics match. It is for professional, friendly meetups, not dating.'],
   ['How does matching work?', 'When you create a meetup, members who want to learn what you teach (or who teach what you want to learn), and who live within both your chosen radius and their own match distance, get an invite. They can accept or decline. Groups stay small (2 to 6 people).'],
-  ['Is my location private?', 'Yes. Your area is stored rounded to about 1 km, and other members only see rounded distances, never your address. You can change your area at any time in Profile.'],
+  ['Is my location private?', 'Yes. We only ask for your ZIP code — never your street address. We match using the approximate center of your ZIP code area, and other members only see rounded distances. You can change your ZIP code at any time in Profile.'],
   ['How do I block or report someone?', 'Open the member\'s profile (tap their name or photo), a meetup they host, or one of their posts, and choose Block or Report. Blocking hides their content and stops them from contacting you. Every report is reviewed within 24 hours.'],
   ['How do I delete my account?', 'Go to Profile → Delete account and confirm with your password. Everything is permanently deleted right away. If you can\'t sign in, email us from your account address.'],
   ['Why am I signed out when I close the browser?', 'On the website you stay signed in only while the tab is open, unless you tick "Keep me signed in". The iOS app and the installed home-screen app keep you signed in.'],

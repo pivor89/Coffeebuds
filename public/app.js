@@ -399,7 +399,7 @@ async function inbox() {
     app.innerHTML = `<div class="row between pagehead"><div><h1>Your invites</h1><p class="muted" style="margin-top:-6px">Coffee meetups that match your topics nearby.</p></div>
       <div class="seg" id="seg">${[['', 'All'], ['learn', 'Learn'], ['teach', 'Teach']].map(([v, l]) => `<button data-v="${v}" class="${filter === v ? 'on' : ''}">${l}</button>`).join('')}</div></div>
       <div class="stack" style="margin-top:20px">${list.length ? list.map((i) => inviteCard(i)).join('') :
-        empty('🫖', 'No invites yet', !me.lat ? 'Set your home location and topics so neighbors can find you.' : 'When someone nearby wants to learn what you teach (or teach what you want to learn), it shows up here.',
+        empty('🫖', 'No invites yet', !me.lat ? 'Add your ZIP code and topics so neighbors can find you.' : 'When someone nearby wants to learn what you teach (or teach what you want to learn), it shows up here.',
           `<a class="btn" href="${!me.lat || !me.topics.length ? '#/profile' : '#/new'}">${!me.lat || !me.topics.length ? 'Complete your profile' : 'Start a meetup'}</a>`)}</div>`;
     $('#seg').querySelectorAll('button').forEach((b) => (b.onclick = () => { filter = b.dataset.v; render(); }));
     bindRsvp(app, render);
@@ -410,7 +410,8 @@ async function inbox() {
 async function inviteDetail(id) {
   const i = await api('/invites/' + id);
   app.innerHTML = `<a href="#/inbox" class="small">← Back</a><div class="stack" style="margin-top:12px">${inviteCard(i)}
-    <div class="card"><h3>Where</h3><p class="muted">${esc(i.shop_name)}${i.shop_address ? ' · ' + esc(i.shop_address) : ''}</p><div class="map" id="dmap"></div>
+    <div class="card"><h3>Where</h3><p class="muted">☕ <b>${esc(i.shop_name)}</b>${i.shop_address ? ' · ' + esc(i.shop_address) : ''}</p><div class="map map-sm" id="dmap" role="img" aria-label="Map of ${esc(i.shop_name)}"></div>
+    <p class="small" style="margin:10px 0 0"><a href="${esc(mapsLink(i.shop_name, i.shop_address, i.shop_lat, i.shop_lng))}" target="_blank" rel="noopener">Open in Maps ↗</a></p>
     ${i.my_status === 'host' ? `<p class="small muted" style="margin-top:12px">Invited ${i.counts.total} within ${esc(miles(i.radius_mi ?? RADIUS_MAX))} · ${i.going.length} going · ${i.counts.declined || 0} declined · ${i.counts.pending || 0} pending</p>` : ''}</div>
     ${i.creator_id !== me.id ? `<div class="card"><h3>Hosted by <a href="#/user/${i.creator_id}">${esc(i.creator_name)}</a></h3><p class="small muted">Something off? Blocking hides you from each other; reports go to the CoffeeBuds team.</p>
       <div class="row" style="gap:8px"><button class="btn ghost sm" id="block">Block ${esc(i.creator_name.split(' ')[0])}</button><button class="btn ghost sm" id="report">Report</button></div></div>` : ''}
@@ -425,35 +426,43 @@ async function inviteDetail(id) {
     try { await api(`/users/${i.creator_id}/report`, { method: 'POST', body: { reason: reason.slice(0, 1000), invite_id: i.id } }); toast('Thanks — your report was sent.'); } catch (e) { toast(e.message); }
   });
   bindRsvp(app, () => inviteDetail(id));
-  if (window.L) { const m = L.map('dmap').setView([i.shop_lat, i.shop_lng], 15); tiles(m); L.marker([i.shop_lat, i.shop_lng]).addTo(m).bindPopup(esc(i.shop_name)); }
+  if (window.L) {
+    const m = L.map('dmap', { scrollWheelZoom: false, dragging: !L.Browser.mobile }).setView([i.shop_lat, i.shop_lng], 15); tiles(m);
+    L.marker([i.shop_lat, i.shop_lng], { icon: cafeIcon(), keyboard: false }).addTo(m).bindTooltip(esc(i.shop_name));
+    if (i.my_status === 'host' && i.radius_mi) { const c = radiusCircle([i.shop_lat, i.shop_lng], i.radius_mi).addTo(m); m.fitBounds(c.getBounds(), { padding: [12, 12] }); }
+  } else $('#dmap').outerHTML = '<div class="warn">Map unavailable offline.</div>';
 }
-const tiles = (m) => L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(m);
+const tiles = (m) => L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap contributors' }).addTo(m);
+const MI_M = 1609.344;
+const cafeIcon = () => L.divIcon({ className: 'cafe-pin', html: '<span><i>☕</i></span>', iconSize: [34, 34], iconAnchor: [17, 34], tooltipAnchor: [0, -30] });
+const radiusCircle = (ll, mi) => L.circle(ll, { radius: mi * MI_M, color: '#9C7A46', weight: 1.5, dashArray: '4 5', fillColor: '#9C7A46', fillOpacity: .07, interactive: false });
+const mapsLink = (name, address, lat, lng) => 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(address ? `${name}, ${address}` : `${lat},${lng}`);
 
 // ---------- New meetup ----------
+// The host picks the café on a Leaflet + OpenStreetMap map: search by name/address, tap a café, or tap/drag a pin.
+// The dashed circle is the meetup's match radius around the café.
 async function newMeetup() {
-  if (me.lat == null) { app.innerHTML = empty('📍', 'Set your location first', 'We use it to find coffee shops near you.', '<a class="btn" href="#/profile">Go to profile</a>'); return; }
-  let role = 'learn', shop = null, shops = [], marker;
+  if (me.lat == null) { app.innerHTML = empty('📍', 'Add your ZIP code first', "We use your ZIP code's general area to center the map and find people nearby.", '<a class="btn" href="#/profile">Go to profile</a>'); return; }
+  let role = 'learn', shop = null, shops = [], pin, circle;
   const popular = await api('/topics/popular').catch(() => []);
   const def = new Date(Date.now() + 2 * 864e5); def.setHours(9, 0, 0, 0);
   const local = new Date(def - def.getTimezoneOffset() * 6e4).toISOString().slice(0, 16);
-  app.innerHTML = `<div class="pagehead"><h1>Start a coffee meetup</h1><p class="muted" style="margin:-6px 0 0">We'll invite everyone within <b id="radiusHead">15 miles</b> of the shop with the opposite role on your topic.</p></div>
+  app.innerHTML = `<div class="pagehead"><h1>Start a coffee meetup</h1><p class="muted" style="margin:-6px 0 0">We'll invite everyone within <b id="radiusHead">15 miles</b> of the café with the opposite role on your topic.</p></div>
   <form id="f" class="stack" novalidate style="margin-top:20px"><div id="err"></div>
+   ${me.needs_zip ? '<div class="warn">Add your ZIP code in <a href="#/profile">your profile</a> so invites from other hosts can find you too.</div>' : ''}
    <div class="card"><h3>1 · What kind of meetup?</h3>
      <div class="seg" id="roleSeg"><button type="button" data-v="learn" class="on">📖 I want to learn</button><button type="button" data-v="teach">🎓 I can teach</button></div>
      <div class="field" style="margin-top:16px"><label for="topic">Topic</label><input id="topic" list="topicList" placeholder="e.g. AI, baking cookies, nursing careers" maxlength="60">
      <datalist id="topicList">${[...new Set([...me.topics.map((t) => t.label), ...popular.map((p) => p.label)])].map((t) => `<option value="${esc(t)}">`).join('')}</datalist></div>
      <div class="chips">${me.topics.map((t) => `<span class="chip suggest" data-topic="${esc(t.label)}" data-role="${t.role}">${esc(t.label)}</span>`).join('')}</div>
      <p class="small muted" id="hint" style="margin-top:10px"></p></div>
-   <div class="card"><h3>2 · Pick a coffee shop</h3>
-     <div class="grid two"><div><div class="map" id="map"></div></div>
-       <div><div class="row" id="areaForm" style="flex-wrap:nowrap;margin-bottom:8px"><input id="areaQ" placeholder="Search near… (e.g. Ybor City)" aria-label="Search cafés near a place"><button class="btn ghost sm" type="button" id="areaGo">Go</button></div><div class="row" style="margin-bottom:8px"><button type="button" class="btn ghost sm" id="near">Search this map area</button><button type="button" class="btn ghost sm" id="home">Near me</button><span class="small muted" id="nearMsg"></span></div>
-       <div class="shoplist" id="shoplist"><p class="small muted" style="padding:12px">Loading shops…</p></div></div></div>
-     <details style="margin-top:14px"><summary class="small" style="cursor:pointer">Or type a shop manually</summary>
-       <div class="grid two" style="margin-top:12px"><div class="field"><label>Shop name</label><input id="mName" placeholder="Corner Café"></div>
-       <div class="field"><label>Address</label><div class="row" style="flex-wrap:nowrap"><input id="mAddr" placeholder="123 Main St"><button type="button" class="btn ghost sm" id="mGeo">Locate</button></div></div>
-       <div class="field"><label>Latitude</label><input id="mLat" inputmode="decimal"></div><div class="field"><label>Longitude</label><input id="mLng" inputmode="decimal"></div></div>
-       <p class="small muted">Tip: click the map to drop a pin, or use “Locate”. <button type="button" class="btn sm" id="mUse">Use this shop</button></p></details>
-     <p id="chosen" class="small" style="margin-top:10px"></p>
+   <div class="card"><h3>2 · Choose the coffee shop</h3>
+     <p class="small muted" style="margin:-2px 0 12px">Search a café by name or address, tap a café on the map, or tap anywhere to drop a pin. Drag the pin to fine-tune.</p>
+     <div class="cafe-search" role="search"><input id="cq" type="search" enterkeyhint="search" autocomplete="off" maxlength="120" placeholder="Café name or address" aria-label="Search cafés by name or address"><button class="btn sm" type="button" id="cgo">Search</button></div>
+     <div class="map map-pick" id="map"></div>
+     <div class="row map-tools"><button type="button" class="btn ghost sm" id="near">Cafés in this area</button><button type="button" class="btn ghost sm" id="home">Back to my area</button><span class="small muted" id="nearMsg" aria-live="polite"></span></div>
+     <div class="shoplist" id="shoplist"><p class="small muted" style="padding:12px">Finding cafés…</p></div>
+     <div class="chosen-cafe" id="chosen" hidden aria-live="polite"></div>
      <div class="radius-box">${rangeField('radius', RADIUS_MAX, 'Invite people within __')}
        <p class="small muted" id="radiusHint" style="margin:6px 0 0"></p></div></div>
    <div class="card"><h3>3 · When &amp; details</h3><div class="grid two">
@@ -461,65 +470,90 @@ async function newMeetup() {
      <div class="field"><label for="max">Max attendees</label><input id="max" type="number" min="1" max="50" value="4"></div></div>
      <div class="field"><label for="note">Note (optional)</label><textarea id="note" rows="3" maxlength="500" placeholder="I'll grab a table by the window — beginners welcome!"></textarea></div>
      <button class="btn caramel" type="submit">Send invites</button></div>${SAFETY}</form>`;
-  const radius = bindRange('radius', (v) => { $('#radiusHead').textContent = miles(v);
-    $('#radiusHint').textContent = `Only people within ${miles(v)} of the shop (who also allow that distance) will be invited.`; });
+  const radius = bindRange('radius', (v) => { $('#radiusHead').textContent = miles(v); circle?.setRadius(v * MI_M);
+    $('#radiusHint').textContent = `Only people whose ZIP code area is within ${miles(v)} of the café (and who allow that distance) will be invited.`; });
   const hint = () => ($('#hint').textContent = role === 'learn' ? 'Invites go to nearby people who can teach this topic.' : 'Invites go to nearby people who want to learn this topic.');
   hint();
   $('#roleSeg').querySelectorAll('button').forEach((b) => (b.onclick = () => { role = b.dataset.v; $('#roleSeg').querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b)); hint(); }));
   app.querySelectorAll('[data-topic]').forEach((c) => (c.onclick = () => { $('#topic').value = c.dataset.topic; $(`#roleSeg [data-v="${c.dataset.role}"]`).click(); }));
-  let map;
+  const msg = (t) => { const el = $('#nearMsg'); if (el) el.textContent = t; };
+  let map, layer;
+  const drawChosen = () => {
+    const el = $('#chosen'); if (!el) return; el.hidden = !shop; if (!shop) return;
+    const custom = !shop.id && !shop.osm_id;
+    el.innerHTML = `<div class="eyebrow">Your café</div>
+      ${custom ? `<div class="field" style="margin:6px 0 4px"><label for="cname" class="sr-only">Café name</label><input id="cname" maxlength="120" placeholder="Name this café (e.g. Corner Café)" value="${esc(shop.name || '')}"></div>`
+        : `<div class="chosen-name">☕ ${esc(shop.name)}</div>`}
+      <div class="small muted" id="caddr">${shop.address ? esc(shop.address) : (shop.locating ? 'Finding the address…' : 'Pinned on the map')}</div>`;
+    $('#cname')?.addEventListener('input', (e) => { shop.name = e.target.value; });
+  };
+  const setPin = (s, { fit = true } = {}) => {
+    shop = s; drawChosen();
+    app.querySelectorAll('.shopitem').forEach((el) => el.classList.toggle('sel', shops[+el.dataset.i] === s));
+    if (!map) return;
+    const ll = [s.lat, s.lng];
+    if (!pin) {
+      pin = L.marker(ll, { icon: cafeIcon(), draggable: true, autoPan: true, zIndexOffset: 1000, title: 'Drag to adjust the café location' }).addTo(map);
+      pin.on('dragend', () => { const p = pin.getLatLng(); dropPin(p.lat, p.lng, shop?.name); });
+    } else pin.setLatLng(ll);
+    const first = !circle;
+    if (first) circle = radiusCircle(ll, radius()).addTo(map); else circle.setLatLng(ll);
+    if (fit || first) map.fitBounds(circle.getBounds(), { padding: [16, 16] });
+  };
+  // A pin that isn't a known café: name it from the nearest OpenStreetMap place, the host can rename it.
+  const dropPin = async (lat, lng, keepName) => {
+    const s = { name: keepName || '', address: null, lat: +lat.toFixed(6), lng: +lng.toFixed(6), locating: true };
+    setPin(s, { fit: false });
+    try { const r = await api(`/places/reverse?lat=${s.lat}&lng=${s.lng}`);
+      if (shop !== s) return; s.address = r.address; if (!s.name && r.name) s.name = r.name; }
+    catch (e) { if (shop === s) toast(e.message); }
+    finally { s.locating = false; if (shop === s) drawChosen(); }
+  };
+  const list = (items, warning, refit = false) => {
+    shops = items; const el = $('#shoplist'); if (!el) return;
+    el.innerHTML = (warning ? `<div class="warn" style="margin:8px">${esc(warning)}</div>` : '') + (items.length ? items.map((s, i) =>
+      `<button type="button" class="shopitem" data-i="${i}"><span><b>${esc(s.name || 'Unnamed place')}</b><span class="small muted d-block">${esc(s.address || '')}</span></span>${s.distance != null ? `<span class="small muted">${s.distance} mi</span>` : ''}</button>`).join('')
+      : '<p class="small muted" style="padding:12px">No cafés found here. Try a search, or tap the map to drop a pin.</p>');
+    el.querySelectorAll('.shopitem').forEach((b) => (b.onclick = () => setPin(shops[+b.dataset.i])));
+    if (layer) { layer.clearLayers();
+      items.forEach((s) => L.circleMarker([s.lat, s.lng], { radius: 8, weight: 2, color: '#FCFAF6', fillColor: '#9C7A46', fillOpacity: .95, className: 'cafe-marker' })
+        .addTo(layer).on('click', (e) => { L.DomEvent.stopPropagation(e); setPin(s); }).bindTooltip(esc(s.name || 'Unnamed place')));
+      if (items.length && (!shop || refit)) map.fitBounds(L.latLngBounds(items.slice(0, 15).map((s) => [s.lat, s.lng])), { padding: [24, 24], maxZoom: 15 }); }
+  };
   if (window.L) {
-    map = L.map('map').setView([me.lat, me.lng], 12); tiles(map);
-    L.circleMarker([me.lat, me.lng], { radius: 7, color: '#3B2A20', fillColor: '#C8894B', fillOpacity: 1 }).addTo(map).bindTooltip('You');
-    map.on('click', (e) => { $('details').open = true; $('#mLat').value = e.latlng.lat.toFixed(5); $('#mLng').value = e.latlng.lng.toFixed(5); });
-  } else $('#map').outerHTML = '<div class="warn">Map unavailable offline — use the list or manual entry.</div>';
-  const layer = window.L ? L.layerGroup().addTo(map) : null;
-  const choose = (s) => {
-    shop = s; $('#chosen').innerHTML = `Selected: <b>☕ ${esc(s.name)}</b>${s.address ? ' · ' + esc(s.address) : ''}`;
-    app.querySelectorAll('.shopitem').forEach((el) => el.classList.toggle('sel', +el.dataset.i === shops.indexOf(s)));
-    if (map) { marker?.remove(); marker = L.marker([s.lat, s.lng], { zIndexOffset: 1000 }).addTo(map).bindPopup(esc(s.name)); map.setView([s.lat, s.lng], 14); }
+    map = L.map('map', { scrollWheelZoom: false }).setView([me.lat, me.lng], 13); tiles(map);
+    layer = L.layerGroup().addTo(map);
+    map.on('click', (e) => dropPin(e.latlng.lat, e.latlng.lng));
+  } else $('#map').outerHTML = '<div class="warn">Map unavailable offline — search for a café to pick it from the list.</div>';
+  const nearby = async (lat = me.lat, lng = me.lng) => {
+    msg('Finding cafés…');
+    try { const r = await api(`/shops/nearby?lat=${lat}&lng=${lng}`); if (!document.body.contains($('#shoplist'))) return; msg(r.warning ? '' : `${r.shops.length} nearby`); list(r.shops, r.warning); }
+    catch (e) { msg(''); list([], e.message); }
   };
-  const load = async (lat = me.lat, lng = me.lng) => {
-    const msg = (t) => { const el = $('#nearMsg'); if (el) el.textContent = t; };
-    msg('Searching…'); $('#shoplist') && ($('#shoplist').innerHTML = '<p class="small muted" style="padding:12px">Finding cafés…</p>');
-    try {
-      const r = await api(`/shops/nearby?lat=${lat}&lng=${lng}`); if (!document.body.contains($('#shoplist'))) return; shops = r.shops;
-      msg(r.warning ? '' : `${shops.length} found`);
-      $('#shoplist').innerHTML = (r.warning ? `<div class="warn" style="margin:8px">${esc(r.warning)}</div>` : '') + (shops.length ? shops.map((s, i) =>
-        `<div class="shopitem" data-i="${i}"><div><b>${esc(s.name)}</b><div class="small muted">${esc(s.address || (s.source === 'osm' ? 'OpenStreetMap' : ''))}</div></div><span class="small muted">${s.distance} mi</span></div>`).join('') : '<p class="small muted" style="padding:12px">No cafés found — type one manually below.</p>');
-      app.querySelectorAll('.shopitem').forEach((el) => (el.onclick = () => choose(shops[+el.dataset.i])));
-      if (layer) { layer.clearLayers(); shops.forEach((s) => L.circleMarker([s.lat, s.lng], { radius: 9, weight: 2, color: '#fff', fillColor: '#C8894B', fillOpacity: .95, className: 'cafe-marker' }).addTo(layer).on('click', () => choose(s)).bindTooltip(esc(s.name)));
-        if (shops.length && !shop) map.fitBounds(L.latLngBounds(shops.slice(0, 15).map((s) => [s.lat, s.lng])).extend([lat, lng]), { padding: [24, 24], maxZoom: 15 }); }
-    } catch (e) { msg(''); if ($('#shoplist')) $('#shoplist').innerHTML = `<div class="warn" style="margin:8px">${esc(e.message)}</div>`; }
+  const search = async () => {
+    const q = $('#cq').value.trim(); if (q.length < 3) return toast('Type a café name or address (3+ characters).');
+    const c = map ? map.getCenter() : { lat: me.lat, lng: me.lng };
+    msg('Searching…');
+    try { const r = await api(`/places/search?q=${encodeURIComponent(q)}&lat=${c.lat.toFixed(4)}&lng=${c.lng.toFixed(4)}`); msg(`${r.length} found`); list(r, '', true);
+      if (r.length === 1) setPin(r[0]); }
+    catch (e) { msg(''); toast(e.message); }
   };
-  $('#near').onclick = () => { if (!map) return load(); const c = map.getCenter(); load(c.lat.toFixed(5), c.lng.toFixed(5)); };
-  $('#home').onclick = () => { map?.setView([me.lat, me.lng], 13); load(); };
-  $('#areaQ').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); $('#areaGo').click(); } };
-  $('#areaGo').onclick = async () => {
-    const q = $('#areaQ').value.trim(); if (q.length < 3) return toast('Type a place (3+ characters).');
-    try { const [g] = await api('/geocode?q=' + encodeURIComponent(q)); if (!g) return toast('Place not found.'); map?.setView([g.lat, g.lng], 14); load(g.lat, g.lng); }
-    catch (err) { toast(err.message); }
-  };
-  load();
-  $('#mGeo').onclick = async () => {
-    try { const [g] = await api('/geocode?q=' + encodeURIComponent($('#mAddr').value || $('#mName').value)); if (!g) return toast('No match — drop a pin or enter lat/lng.'); $('#mLat').value = g.lat.toFixed(5); $('#mLng').value = g.lng.toFixed(5); }
-    catch (e) { toast(e.message); }
-  };
-  $('#mUse').onclick = () => {
-    const s = { name: $('#mName').value.trim(), address: $('#mAddr').value.trim(), lat: parseFloat($('#mLat').value), lng: parseFloat($('#mLng').value) };
-    if (!s.name) return toast('Enter a shop name.'); if (isNaN(s.lat) || isNaN(s.lng)) return toast('Add a location: Locate, drop a pin, or type lat/lng.');
-    choose(s);
-  };
+  $('#cgo').onclick = search;
+  $('#cq').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); search(); } };
+  $('#near').onclick = () => { if (!map) return nearby(); const c = map.getCenter(); nearby(c.lat.toFixed(5), c.lng.toFixed(5)); };
+  $('#home').onclick = () => { map?.setView([me.lat, me.lng], 13); nearby(); };
+  nearby();
   $('#f').onsubmit = async (e) => {
     e.preventDefault();
     const errs = [];
     if (!$('#topic').value.trim()) errs.push('Pick or type a topic.');
-    if (!shop) errs.push('Choose a coffee shop.');
+    if (!shop) errs.push('Choose a coffee shop on the map.');
+    else if (!String(shop.name || '').trim()) errs.push('Give your café a name.');
     if (!$('#when').value) errs.push('Choose a date and time.');
     if (errs.length) { $('#err').innerHTML = `<div class="error">${errs.join('<br>')}</div>`; scrollTo({ top: 0, behavior: 'smooth' }); return; }
     try {
       const r = await api('/invites', { method: 'POST', body: { role, topic: $('#topic').value, starts_at: new Date($('#when').value).toISOString(), note: $('#note').value, max_attendees: $('#max').value, radius_mi: radius(),
-        shop: shop.id ? { id: shop.id } : { name: shop.name, address: shop.address, lat: shop.lat, lng: shop.lng, osm_id: shop.osm_id } } });
+        shop: shop.id ? { id: shop.id } : { name: shop.name.trim(), address: shop.address, lat: shop.lat, lng: shop.lng, osm_id: shop.osm_id || undefined } } });
       toast(r.recipients ? `Invite sent to ${r.recipients} ${r.recipients === 1 ? 'person' : 'people'} within ${miles(r.radius_mi)} ☕` : `Meetup created — no matches within ${miles(r.radius_mi)} yet.`);
       location.hash = '#/meetups';
     } catch (err) { $('#err').innerHTML = `<div class="error">${esc(err.message)}</div>`; scrollTo({ top: 0, behavior: 'smooth' }); }
@@ -547,12 +581,12 @@ async function profile() {
        <div><h3 style="margin:0">${esc(me.name)}</h3><div class="small muted">${esc(me.email)}</div>
        <div class="small" style="margin-top:4px"><a href="#" id="photoPick">${me.photo_url ? 'Change photo' : 'Add a photo'}</a>${me.photo_url ? ' · <a href="#" id="photoDel">Remove</a>' : ''} <span id="photoMsg" class="muted"></span></div></div></div>
      <div class="field"><label>Name</label><input id="name" maxlength="80" value="${esc(me.name)}"></div>
-     <div class="field"><label>Home location</label><div class="row" style="flex-wrap:nowrap"><input id="loc" maxlength="200" value="${esc(me.location_label || '')}" placeholder="Address, neighborhood or city"><button type="button" class="btn ghost sm" id="geo">Find</button></div>
-       <div id="geoRes" class="small" style="margin-top:6px"></div></div>
-     <div class="grid two"><div class="field"><label>Latitude</label><input id="lat" inputmode="decimal" value="${me.lat ?? ''}"></div><div class="field"><label>Longitude</label><input id="lng" inputmode="decimal" value="${me.lng ?? ''}"></div></div>
-     <p class="small muted" style="margin-top:-6px">Geocoding uses OpenStreetMap. If it's unavailable, enter coordinates manually. <a href="#" id="gps">Use my device location</a></p>
+     ${me.needs_zip ? `<div class="warn" style="margin-bottom:16px">${me.has_location ? 'We now match by ZIP code. Add your ZIP code to keep getting invites nearby.' : 'Add your ZIP code so we can invite you to meetups nearby.'}</div>` : ''}
+     <div class="field"><label for="zip">ZIP code</label><input id="zip" class="zip-input" inputmode="numeric" autocomplete="postal-code" maxlength="5" pattern="[0-9]{5}" placeholder="e.g. 10001" value="${esc(me.zip || '')}" aria-describedby="zipHelp zipErr">
+       <div class="field-err" id="zipErr" role="alert"></div>
+       <p class="small muted" id="zipHelp" style="margin:6px 0 0">${me.zip && me.location_label ? `<span class="zip-area">📍 ${esc(me.location_label)}</span> · ` : ''}We only use your ZIP code's general area to match meetups nearby. Your ZIP is never shown to other members.</p></div>
      <div class="radius-box" style="margin-bottom:16px">${rangeField('maxDist', me.max_distance_mi ?? RADIUS_MAX, 'Only invite me to meetups within __')}
-       <p class="small muted" style="margin:6px 0 0">Measured from the coffee shop to your home location. Hosts choose their own radius too — you're only invited when you're inside both.</p></div>
+       <p class="small muted" style="margin:6px 0 0">Measured from the coffee shop to the center of your ZIP code. Hosts choose their own radius too — you're only invited when you're inside both.</p></div>
      <div class="row between"><button class="btn" type="submit">Save profile</button><button type="button" class="btn ghost sm" data-logout>Sign out</button></div>
      ${isNativeApp() ? '' : `<div class="install-card"><div><b>CoffeeBuds on your phone</b><div class="small muted">Add it to your home screen for one-tap coffee plans.</div></div>${installControl('button')}</div>`}</form>
    <div class="card"><h3>Your topics</h3><p class="small muted">Free text is fine — we match case-insensitively.</p>
@@ -560,7 +594,7 @@ async function profile() {
        <select id="trole" style="width:auto"><option value="learn">Want to learn</option><option value="teach">Can teach</option></select><button class="btn sm">Add</button></form>
      <div id="tlist"></div><button class="btn caramel block" id="tsave" style="margin-top:16px">Save topics</button></div>
    <div class="card"><h3>Blocked people</h3><div id="blist" class="small muted">Loading…</div>
-     <p class="small muted" style="margin-top:10px">Your exact home coordinates are never shown to others; we only use them (rounded to about 1 km) to match nearby invites.</p></div>
+     <p class="small muted" style="margin-top:10px">We never ask for your address. Only your ZIP code's general area is used for matching, and other members only see rounded distances.</p></div>
    <div class="card account-card" id="account"><h3>Account</h3>
      <p class="small muted">Signed in as ${esc(me.email)}. <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href="/support">Support</a></p>
      <div class="row between" style="margin-top:12px;align-items:center"><span class="small muted">Deleting your account removes all of your data right away.</span>
@@ -613,17 +647,13 @@ async function profile() {
     if (topics.some((t) => t.label.toLowerCase().replace(/\s+/g, ' ') === norm && t.role === $('#trole').value)) return toast('Already added.');
     topics.push({ label, role: $('#trole').value }); $('#tnew').value = ''; drawTopics(); };
   $('#tsave').onclick = async () => { try { me = await api('/topics', { method: 'PUT', body: { topics } }); toast('Topics saved'); } catch (e) { toast(e.message); } };
-  $('#geo').onclick = async () => {
-    $('#geoRes').textContent = 'Searching…';
-    try { const res = await api('/geocode?q=' + encodeURIComponent($('#loc').value));
-      $('#geoRes').innerHTML = res.length ? res.map((g, i) => `<div><a href="#" data-g="${i}">${esc(g.label)}</a></div>`).join('') : 'No results — enter coordinates manually.';
-      app.querySelectorAll('[data-g]').forEach((a) => (a.onclick = (e) => { e.preventDefault(); const g = res[+a.dataset.g]; $('#lat').value = g.lat.toFixed(5); $('#lng').value = g.lng.toFixed(5); $('#geoRes').textContent = '✓ Location set'; }));
-    } catch (e) { $('#geoRes').innerHTML = `<span style="color:var(--red)">${esc(e.message)}</span>`; }
-  };
-  $('#gps').onclick = (e) => { e.preventDefault(); navigator.geolocation?.getCurrentPosition((p) => { $('#lat').value = p.coords.latitude.toFixed(5); $('#lng').value = p.coords.longitude.toFixed(5); }, () => toast('Could not get device location.')); };
+  $('#zip').addEventListener('input', (e) => { const v = e.target.value.replace(/\D/g, '').slice(0, 5); if (v !== e.target.value) e.target.value = v; $('#zipErr').textContent = ''; });
   $('#pf').onsubmit = async (e) => {
     e.preventDefault();
-    try { me = await api('/profile', { method: 'PUT', body: { name: $('#name').value, location_label: $('#loc').value, lat: $('#lat').value, lng: $('#lng').value, max_distance_mi: maxDist() } }); toast('Profile saved'); profile(); }
+    const zip = $('#zip').value.trim();
+    if (zip && !/^\d{5}$/.test(zip)) { $('#zipErr').textContent = 'Enter a 5-digit US ZIP code.'; return $('#zip').focus(); }
+    if (!zip && !me.has_location) { $('#zipErr').textContent = 'Enter your ZIP code so we can match you with meetups nearby.'; return $('#zip').focus(); }
+    try { me = await api('/profile', { method: 'PUT', body: { name: $('#name').value, ...(zip && zip !== me.zip ? { zip } : {}), max_distance_mi: maxDist() } }); toast('Profile saved'); profile(); }
     catch (err) { $('#perr').innerHTML = `<div class="error">${esc(err.message)}</div>`; }
   };
 }

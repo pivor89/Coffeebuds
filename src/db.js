@@ -74,6 +74,8 @@ CREATE TABLE IF NOT EXISTS admin_actions (id SERIAL PRIMARY KEY, actor TEXT NOT 
 -- Terms of Use acceptance at sign-up (App Store guideline 1.2). Existing accounts keep NULL until they accept a newer version.
 ALTER TABLE users ADD COLUMN IF NOT EXISTS terms_accepted_at TEXT;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS terms_version TEXT;
+-- Home area as a 5-digit US ZIP code; lat/lng hold only that ZIP's centroid (rounded). Legacy rows keep lat/lng with NULL zip.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS zip TEXT;
 -- Device push tokens (iOS app, APNs). One row per device token; deleted with the account or on sign-out.
 CREATE TABLE IF NOT EXISTS push_tokens (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, platform TEXT NOT NULL DEFAULT 'ios', created_at TEXT DEFAULT ${PG_NOW});
 CREATE INDEX IF NOT EXISTS idx_push_tokens_user ON push_tokens(user_id);
@@ -94,7 +96,7 @@ const sqlite = {
       CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, is_read);`);
     for (const q of ['ALTER TABLE reports ADD COLUMN post_id INTEGER', 'ALTER TABLE users ADD COLUMN suspended_at TEXT', 'ALTER TABLE posts ADD COLUMN hidden_at TEXT', 'ALTER TABLE posts ADD COLUMN hidden_reason TEXT',
       'ALTER TABLE invites ADD COLUMN radius_mi INTEGER NOT NULL DEFAULT 15', 'ALTER TABLE users ADD COLUMN max_distance_mi INTEGER NOT NULL DEFAULT 15',
-      'ALTER TABLE users ADD COLUMN terms_accepted_at TEXT', 'ALTER TABLE users ADD COLUMN terms_version TEXT']) {
+      'ALTER TABLE users ADD COLUMN terms_accepted_at TEXT', 'ALTER TABLE users ADD COLUMN terms_version TEXT', 'ALTER TABLE users ADD COLUMN zip TEXT']) {
       try { sdb.exec(q); } catch { /* column already there */ }
     }
     sdb.exec(`CREATE TABLE IF NOT EXISTS push_tokens (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, platform TEXT NOT NULL DEFAULT 'ios', created_at TEXT DEFAULT CURRENT_TIMESTAMP);

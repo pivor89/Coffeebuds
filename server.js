@@ -11,6 +11,7 @@ const images = require('./src/images');
 const peek = require('./src/peek');
 const push = require('./src/push');
 const pages = require('./src/pages');
+const zipcodes = require('./src/zip');
 const { findRecipients, normalizeTopic, haversineMiles, clampRadius, MATCH_RADIUS_MI } = require('./src/matching');
 
 const app = express();
@@ -19,7 +20,8 @@ const HOST = process.env.HOST || '0.0.0.0';
 const PROD = process.env.NODE_ENV === 'production';
 if (PROD && !process.env.SESSION_SECRET) { console.error('SESSION_SECRET must be set in production.'); process.exit(1); }
 if (!process.env.SESSION_SECRET) console.warn('WARNING: SESSION_SECRET not set; using an insecure dev fallback. Set SESSION_SECRET in production.');
-const UA = 'CoffeeBuds/1.0 (demo app)';
+// Identifying User-Agent with contact info, as the Nominatim usage policy requires.
+const UA = `CoffeeBuds/1.4 (+https://coffeebuds.org; ${pages.CONTACT || 'support@coffeebuds.org'})`;
 // Render puts exactly one proxy in front of us; trusting only that hop keeps req.ip (used by rate limits) unspoofable via X-Forwarded-For.
 const tp = process.env.TRUST_PROXY ?? '1';
 app.set('trust proxy', /^\d+$/.test(tp) ? Number(tp) : tp === 'true' ? true : tp === 'false' ? false : tp);
@@ -164,8 +166,10 @@ const isNum = (v) => v !== '' && v != null && !isNaN(Number(v));
 const validLatLng = (lat, lng) => isNum(lat) && isNum(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
 
 async function userPayload(id) {
-  const u = await db.get('SELECT id,email,name,photo_url,location_label,lat,lng,max_distance_mi FROM users WHERE id=?', [id]);
+  const u = await db.get('SELECT id,email,name,photo_url,location_label,zip,lat,lng,max_distance_mi FROM users WHERE id=?', [id]);
   if (!u) return null;
+  u.has_location = u.lat != null && u.lng != null;
+  u.needs_zip = !u.zip; // legacy members (address/coordinates era) keep matching, but are asked for a ZIP
   u.is_admin = isAdminEmail(u.email);
   u.topics = await db.all('SELECT topic,label,role FROM topics WHERE user_id=? ORDER BY role,label', [id]);
   u.unread = (await db.get('SELECT COUNT(*) c FROM notifications WHERE user_id=? AND is_read=0', [id])).c;
@@ -248,17 +252,28 @@ app.get('/api/me', auth, async (req, res) => res.json({ ...(await userPayload(re
 
 // ---------- Profile ----------
 app.put('/api/profile', auth, async (req, res) => {
-  const { name, location_label, lat, lng, max_distance_mi } = req.body || {};
+  const { name, zip, lat, lng, max_distance_mi } = req.body || {};
   if (typeof name !== 'string' || !name.trim()) return bad(res, 'Name is required.');
   if (name.trim().length > 80) return bad(res, 'Name must be 80 characters or fewer.');
-  if (location_label != null && String(location_label).length > 200) return bad(res, 'Location must be 200 characters or fewer.');
-  const hasLoc = isNum(lat) || isNum(lng);
-  if (hasLoc && !validLatLng(lat, lng)) return bad(res, 'Latitude/longitude are invalid.');
+  // Home area = a 5-digit US ZIP code. We geocode it server-side to the ZIP's approximate centroid and store only that
+  // (rounded to ~1 km). Omitted -> keep the current area. Raw lat/lng is still accepted from older app builds only.
+  let loc = null;
+  if (zip != null && String(zip).trim() !== '') {
+    const z = zipcodes.normalizeZip(zip);
+    if (!z) return bad(res, 'Enter a valid 5-digit US ZIP code.');
+    let hit;
+    try { hit = await zipcodes.lookupZip(z); } catch { return bad(res, "We couldn't look up that ZIP code right now. Please try again in a minute.", 503); }
+    if (!hit) return bad(res, "We couldn't find that ZIP code. Please check it and try again.");
+    loc = { zip: hit.zip, lat: coarse(hit.lat), lng: coarse(hit.lng), label: hit.label };
+  } else if (isNum(lat) || isNum(lng)) {
+    if (!validLatLng(lat, lng)) return bad(res, 'Location is invalid.');
+    loc = { zip: null, lat: coarse(lat), lng: coarse(lng), label: null };
+  }
   // Optional: "Only invite me to meetups within N miles" (integer 1-15). Omitted -> keep the current value.
   const maxDist = max_distance_mi == null || max_distance_mi === '' ? null : clampRadius(max_distance_mi);
   if (max_distance_mi != null && max_distance_mi !== '' && maxDist == null) return bad(res, 'Distance must be a number of miles between 1 and 15.');
-  await db.run('UPDATE users SET name=?,location_label=?,lat=?,lng=?,max_distance_mi=COALESCE(?,max_distance_mi) WHERE id=?',
-    [name.trim(), str(location_label, 200) || null, hasLoc ? coarse(lat) : null, hasLoc ? coarse(lng) : null, maxDist, req.session.userId]);
+  await db.run('UPDATE users SET name=?,max_distance_mi=COALESCE(?,max_distance_mi) WHERE id=?', [name.trim(), maxDist, req.session.userId]);
+  if (loc) await db.run('UPDATE users SET zip=?,lat=?,lng=?,location_label=? WHERE id=?', [loc.zip, loc.lat, loc.lng, loc.label, req.session.userId]);
   res.json(await userPayload(req.session.userId));
 });
 // Profile photo: client sends the (already resized) image bytes; we sniff, re-encode to 512px WebP without metadata and store it.
@@ -328,11 +343,51 @@ app.get('/api/geocode', auth, async (req, res) => {
   if (q.length > 200) return bad(res, 'Search is too long.');
   if (q.length < 3) return bad(res, 'Type at least 3 characters.');
   try { res.json(await geocode(q)); }
-  catch { bad(res, 'Geocoding is unavailable right now — enter latitude/longitude manually.', 503); }
+  catch { bad(res, 'Place search is unavailable right now. Please try again in a minute.', 503); }
+});
+// Café search for the New Meetup map: by name or address, biased to the current map view, US only. Cached, and
+// Nominatim calls are serialized to 1/sec with an identifying User-Agent (see nominatim()).
+const placeLimiter = limiter(1, 30, 'Too many searches. Please wait a moment.');
+const placeOut = (d) => {
+  const a = d.address || {};
+  const street = [a.house_number, a.road].filter(Boolean).join(' ');
+  const city = a.city || a.town || a.village || a.hamlet || a.suburb || a.county;
+  const address = [street, city, a.state ? (a['ISO3166-2-lvl4'] || '').replace(/^US-/, '') || a.state : null].filter(Boolean).join(', ') || String(d.display_name || '').split(',').slice(0, 3).join(',').trim();
+  return { osm_id: d.osm_type && d.osm_id ? `${d.osm_type}/${d.osm_id}` : null, name: d.name || a.amenity || a.cafe || a.shop || street || null,
+    address: address || null, lat: Number(d.lat), lng: Number(d.lon), kind: d.type || d.category || null };
+};
+app.get('/api/places/search', auth, placeLimiter, async (req, res) => {
+  const q = String(req.query.q || '').trim();
+  if (q.length < 3) return bad(res, 'Type at least 3 characters.');
+  if (q.length > 120) return bad(res, 'Search is too long.');
+  let vb = '';
+  if (validLatLng(req.query.lat, req.query.lng)) { // ~25 mi box around the map center to bias (not limit) results
+    const la = +req.query.lat, lo = +req.query.lng, d = 0.36, dl = d / Math.cos((la * Math.PI) / 180);
+    vb = '&viewbox=' + [lo - dl, la + d, lo + dl, la - d].map((n) => n.toFixed(3)).join(',');
+  }
+  const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&countrycodes=us&limit=8${vb}&q=${encodeURIComponent(q)}`;
+  try {
+    const data = await cached('place:' + q.toLowerCase() + vb, () => nominatim(url));
+    const out = data.map(placeOut).filter((p) => validLatLng(p.lat, p.lng));
+    const ref = validLatLng(req.query.lat, req.query.lng) ? [+req.query.lat, +req.query.lng] : null;
+    res.json(out.map((p) => ({ ...p, distance: ref ? Math.round(haversineMiles(ref[0], ref[1], p.lat, p.lng) * 10) / 10 : null })));
+  } catch { bad(res, 'Place search is unavailable right now. Tap the map to drop a pin instead.', 503); }
+});
+// Dropped/dragged pin -> nearest named place + street address (so the host sees what they picked).
+app.get('/api/places/reverse', auth, placeLimiter, async (req, res) => {
+  if (!validLatLng(req.query.lat, req.query.lng)) return bad(res, 'Invalid location.');
+  const la = (+req.query.lat).toFixed(4), lo = (+req.query.lng).toFixed(4);
+  try {
+    const d = await cached(`rev:${la},${lo}`, () => nominatim(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&addressdetails=1&zoom=18&lat=${la}&lon=${lo}`));
+    if (!d || d.error) return res.json({ name: null, address: null });
+    if (d.address?.country_code && d.address.country_code !== 'us') return bad(res, 'CoffeeBuds meetups are in the United States — pick a café in the U.S.');
+    const p = placeOut(d), poi = ['amenity', 'shop', 'tourism', 'leisure'].includes(d.category);
+    res.json({ name: poi ? p.name : null, address: p.address, osm_id: poi ? p.osm_id : null });
+  } catch { res.json({ name: null, address: null }); }
 });
 app.get('/api/shops/nearby', auth, async (req, res) => {
   const { lat, lng } = req.query;
-  if (!validLatLng(lat, lng)) return bad(res, 'Set your location first (lat/lng).');
+  if (!validLatLng(lat, lng)) return bad(res, 'Add your ZIP code in your profile first.');
   const la0 = Number(lat), lo0 = Number(lng);
   const radiusM = Math.min(Number(req.query.radius_m) || 5000, 15000);
   const local = (await db.all('SELECT * FROM shops')).map((s) => ({ ...s, source: 'saved', distance: haversineMiles(+lat, +lng, s.lat, s.lng) }))
