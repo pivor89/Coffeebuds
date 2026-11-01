@@ -40,12 +40,13 @@ test('router redirects logged-out users to the default auth route; logout still 
   assert.match(app, /Already a member\? <a href="#\/login"/);
 });
 
-test('no city names in the footer; launch cities only in the landing hero', () => {
+test('no city names in the footer; nationwide launch line, no city names', () => {
   const foots = [...app.matchAll(/<p class="foot[^>]*>([^<]*)<\/p>/g)].map((m) => m[1]);
   assert.ok(foots.length >= 1);
   for (const f of foots) assert.doesNotMatch(f, /Tampa|Vancouver|Portland/i);
   for (const f of ['public/manifest.webmanifest', 'public/offline.html', 'public/offline.js', 'public/pwa.js']) assert.doesNotMatch(read(f), /Tampa|Vancouver|Portland/i, f);
-  assert.match(app, /<p class="launch">📍 Now launching in Portland &amp; Vancouver<\/p>/);
+  assert.match(app, /<p class="launch">📍 Now open across the U.S.<\/p>/);
+  for (const f of ['public/app.js', 'public/index.html']) assert.doesNotMatch(read(f), /Portland|Vancouver|launching in/i, f);
   assert.doesNotMatch(app, /Vancouver,? WA/i);
   assert.match(app, /made with espresso ☕/);
 });
@@ -76,5 +77,5 @@ test('sign-up: busy guard, safe error render, pending invite kept, instant first
 });
 
 test('service worker version bumped', () => {
-  assert.match(read('public/sw.js'), /const VERSION = 'v1\.4\.2'/);
+  assert.match(read('public/sw.js'), /const VERSION = 'v1\.4\.3'/);
 });
