@@ -252,7 +252,7 @@ function authView(mode) {
     const field = (id, label, attrs) => `<div class="field"><label for="${id}">${label}</label><input id="${id}" ${attrs} aria-describedby="${id}Err"><div class="field-err" id="${id}Err" role="alert"></div></div>`;
     app.innerHTML = `<div class="auth${isUp ? ' is-signup' : ''}">
       <section class="hero"><a class="brand" href="#/signup" aria-label="CoffeeBuds home"><img src="/icons/mark-64.png" alt="" width="22" height="22"><span>CoffeeBuds</span></a>
-        <div class="hero-copy"><p class="launch">📍 Now open across the U.S.</p>
+        <div class="hero-copy"><p class="launch">Invite someone to learn over coffee at a coffee shop you like.</p>
         <h1>Swap skills with locals<br><em>over coffee.</em></h1>
         <p class="hero-sub">Meet people nearby at a public café to learn something new or teach what you know: AI tools, career advice, languages, design. Ask to learn, offer to teach, and we'll invite the right people within up to 15 miles.</p>
         <figure class="hero-photo"><img src="/images/paris/login.webp" alt="Three people talking over coffee at an outdoor café table" width="1400" height="934" fetchpriority="high" decoding="async"></figure>

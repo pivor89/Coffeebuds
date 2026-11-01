@@ -45,7 +45,7 @@ test('no city names in the footer; nationwide launch line, no city names', () =>
   assert.ok(foots.length >= 1);
   for (const f of foots) assert.doesNotMatch(f, /Tampa|Vancouver|Portland/i);
   for (const f of ['public/manifest.webmanifest', 'public/offline.html', 'public/offline.js', 'public/pwa.js']) assert.doesNotMatch(read(f), /Tampa|Vancouver|Portland/i, f);
-  assert.match(app, /<p class="launch">📍 Now open across the U.S.<\/p>/);
+  assert.match(app, /<p class="launch">Invite someone to learn over coffee at a coffee shop you like\.<\/p>/);
   for (const f of ['public/app.js', 'public/index.html']) assert.doesNotMatch(read(f), /Portland|Vancouver|launching in/i, f);
   assert.doesNotMatch(app, /Vancouver,? WA/i);
   assert.match(app, /made with espresso ☕/);
@@ -77,5 +77,5 @@ test('sign-up: busy guard, safe error render, pending invite kept, instant first
 });
 
 test('service worker version bumped', () => {
-  assert.match(read('public/sw.js'), /const VERSION = 'v1\.4\.3'/);
+  assert.match(read('public/sw.js'), /const VERSION = 'v1\.4\.4'/);
 });
