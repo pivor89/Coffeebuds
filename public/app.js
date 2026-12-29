@@ -167,8 +167,8 @@ async function enforceSignOutOnClose() {
 
 // ---------- Router ----------
 // Views a logged-out visitor may open. Logged-in members visiting any of them go to #/inbox.
-const PUBLIC_ROUTES = ['login', 'signup', 'peek'];
-const routes = { login: authView('login'), signup: authView('signup'), peek: peekView, inbox, wall, admin: adminView, new: newMeetup, meetups, profile, notifications, invite: inviteDetail, user: userView };
+const PUBLIC_ROUTES = ['login', 'signup', 'peek', 'forgot'];
+const routes = { login: authView('login'), signup: authView('signup'), peek: peekView, forgot: forgotView, inbox, nearby, edit: editMeetup, wall, admin: adminView, new: newMeetup, meetups, profile, notifications, invite: inviteDetail, user: userView };
 // Logged-out landing that can be drawn before any API call: an explicit #/signup or #/login, or a first-time device on the
 // default route. Returns the view name to draw immediately, or null when we must check the session first.
 function instantAuthView(name) {
@@ -265,7 +265,9 @@ function authView(mode) {
         ${isUp ? field('name', 'Name', 'autocomplete="name" maxlength="80" required') : ''}
         ${field('email', 'Email', 'type="email" inputmode="email" autocomplete="email" autocapitalize="off" spellcheck="false" maxlength="254" required')}
         ${field('password', 'Password', `type="password" autocomplete="${isUp ? 'new-password' : 'current-password'}" minlength="${isUp ? 8 : 1}" maxlength="128" required${isUp ? ' placeholder="At least 8 characters"' : ''}`)}
-        ${isStandalone() ? '' : `<label class="check keep-signed-in" for="remember"><input id="remember" type="checkbox"> <span>Keep me signed in</span></label>
+        ${isUp ? '' : `<p class="small forgot-link"><a href="#/forgot">Forgot password?</a></p>`}
+        ${isStandalone() ? '' : `
+        <label class="check keep-signed-in" for="remember"><input id="remember" type="checkbox"> <span>Keep me signed in</span></label>
         <p class="small muted keep-hint">Otherwise you're signed out when you close this tab.</p>`}
         ${isUp ? `<label class="check terms-check" for="terms"><input id="terms" type="checkbox" aria-describedby="termsErr"> <span>I'm 18 or older and agree to the <a href="/terms" target="_blank" rel="noopener">Terms of Use</a> and <a href="/terms#guidelines" target="_blank" rel="noopener">Community Guidelines</a>, which have zero tolerance for objectionable content or abusive behavior. See our <a href="/privacy" target="_blank" rel="noopener">Privacy Policy</a>.</span></label>
         <div class="field-err" id="termsErr" role="alert"></div>` : ''}
@@ -371,17 +373,26 @@ function inviteCard(i, { actions = true } = {}) {
   const st = i.my_status;
   return `<article class="card invite" data-id="${i.id}">
     ${avatar({ name: i.creator_name, photo_url: i.creator_photo })}
-    <div><div class="row" style="gap:8px">${roleBadge(i.role)}${st && st !== 'host' ? `<span class="pill status-${st}">${st}</span>` : ''}${i.relation ? `<span class="pill status-pending">${i.relation === 'host' ? 'Hosting' : 'Attending'}</span>` : ''}</div>
+    <div><div class="row" style="gap:8px">${roleBadge(i.role)}${st && st !== 'host' && st !== 'nearby' ? `<span class="pill status-${st}">${st}</span>` : ''}${i.cancelled_at ? '<span class="pill status-declined">Cancelled</span>' : ''}${i.topic_match ? '<span class="pill teach">Matches your topics</span>' : ''}${i.relation ? `<span class="pill status-pending">${i.relation === 'host' ? 'Hosting' : 'Attending'}</span>` : ''}</div>
       <h3 style="margin:8px 0 0"><a href="#/invite/${i.id}" style="color:inherit;text-decoration:none">${esc(i.topic_label)}</a></h3>
       <div class="small muted">${i.creator_id && i.creator_id !== me?.id ? `<a href="#/user/${i.creator_id}">${esc(i.creator_name)}</a>` : esc(i.creator_name)} ${i.role === 'learn' ? 'wants to learn this' : 'can teach this'}</div>
-      <div class="meta"><span>☕ ${esc(i.shop_name)}</span><span>🗓 ${fmtDate(i.starts_at)}</span>${i.distance_mi != null ? `<span>📍 ${i.distance_mi} mi from you</span>` : ''}${(st === 'host' || i.relation === 'host') && i.radius_mi ? `<span>🎯 Within ${i.radius_mi} mi</span>` : ''}<span>👥 ${i.accepted_count}/${i.max_attendees} going</span></div>
+      <div class="meta"><span>☕ ${esc(i.shop_name)}</span><span>🗓 ${fmtDate(i.starts_at)}</span>${i.distance_mi != null ? `<span>📍 ${i.distance_mi} mi from you</span>` : ''}${(st === 'host' || i.relation === 'host') && i.radius_mi ? `<span>🎯 Within ${i.radius_mi} mi</span>` : ''}<span title="Including the host">👥 ${Number(i.accepted_count) + 1} of ${Number(i.max_attendees) + 1} going (incl. host)</span></div>
       ${i.note ? `<div class="note">“${esc(i.note)}”</div>` : ''}
       ${i.going?.length ? `<div class="row small muted" style="margin-top:10px"><div class="avatars">${i.going.slice(0, 5).map((g) => avatar(g)).join('')}</div>${i.going.map((g) => esc(g.name.split(' ')[0])).join(', ')} going</div>` : ''}
     </div>
-    ${actions && st && st !== 'host' && new Date(i.starts_at) > Date.now() ? `<div class="actions row" style="flex-direction:column;align-items:stretch">
+    ${actions && st === 'nearby' && !i.cancelled_at && new Date(i.starts_at) > Date.now() ? `<div class="actions row" style="flex-direction:column;align-items:stretch">
+      <button class="btn caramel sm" data-join="${i.id}">Join</button></div>` : ''}
+    ${actions && st && st !== 'host' && st !== 'nearby' && !i.cancelled_at && new Date(i.starts_at) > Date.now() ? `<div class="actions row" style="flex-direction:column;align-items:stretch">
       <button class="btn caramel sm" data-rsvp="accepted" ${st === 'accepted' ? 'disabled' : ''}>${st === 'accepted' ? '✓ Going' : 'Accept'}</button>
       <button class="btn ghost sm" data-rsvp="declined" ${st === 'declined' ? 'disabled' : ''}>Decline</button></div>` : ''}
   </article>`;
+}
+function bindJoin(root, after) {
+  root.querySelectorAll('[data-join]').forEach((b) => (b.onclick = async () => {
+    b.disabled = true;
+    try { await api(`/meetups/${b.dataset.join}/join`, { method: 'POST' }); toast("You're in! ☕"); after(); }
+    catch (e) { b.disabled = false; toast(e.message); }
+  }));
 }
 function bindRsvp(root, after) {
   root.querySelectorAll('[data-rsvp]').forEach((b) => (b.onclick = async () => {
@@ -397,10 +408,10 @@ async function inbox() {
   const render = async () => {
     const list = await api('/invites/inbox' + (filter ? '?role=' + filter : ''));
     app.innerHTML = `<div class="row between pagehead"><div><h1>Your invites</h1><p class="muted" style="margin-top:-6px">Coffee meetups that match your topics nearby.</p></div>
-      <div class="seg" id="seg">${[['', 'All'], ['learn', 'Learn'], ['teach', 'Teach']].map(([v, l]) => `<button data-v="${v}" class="${filter === v ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+      <div class="row" style="gap:8px"><a class="btn ghost sm" href="#/nearby">Nearby meetups</a><div class="seg" id="seg">${[['', 'All'], ['learn', 'Learn'], ['teach', 'Teach']].map(([v, l]) => `<button data-v="${v}" class="${filter === v ? 'on' : ''}">${l}</button>`).join('')}</div></div></div>
       <div class="stack" style="margin-top:20px">${list.length ? list.map((i) => inviteCard(i)).join('') :
-        empty('🫖', 'No invites yet', !me.lat ? 'Add your ZIP code and topics so neighbors can find you.' : 'When someone nearby wants to learn what you teach (or teach what you want to learn), it shows up here.',
-          `<a class="btn" href="${!me.lat || !me.topics.length ? '#/profile' : '#/new'}">${!me.lat || !me.topics.length ? 'Complete your profile' : 'Start a meetup'}</a>`)}</div>`;
+        empty('🫖', 'No invites yet', !me.lat ? 'Add your ZIP code and topics so neighbors can find you.' : 'When someone nearby wants to learn what you teach (or teach what you want to learn), it shows up here. You can also browse meetups near you.',
+          `<div class="row" style="gap:8px;justify-content:center">${!me.lat || !me.topics.length ? '<a class="btn" href="#/profile">Complete your profile</a>' : '<a class="btn" href="#/new">Start a meetup</a>'}<a class="btn ghost" href="#/nearby">Browse nearby meetups</a></div>`)}</div>`;
     $('#seg').querySelectorAll('button').forEach((b) => (b.onclick = () => { filter = b.dataset.v; render(); }));
     bindRsvp(app, render);
   };
@@ -409,10 +420,14 @@ async function inbox() {
 
 async function inviteDetail(id) {
   const i = await api('/invites/' + id);
-  app.innerHTML = `<a href="#/inbox" class="small">← Back</a><div class="stack" style="margin-top:12px">${inviteCard(i)}
+  const isHost = i.my_status === 'host', upcoming = new Date(i.starts_at) > Date.now();
+  app.innerHTML = `<a href="${isHost ? '#/meetups' : '#/inbox'}" class="small">← Back</a><div class="stack" style="margin-top:12px">
+    ${i.cancelled_at ? '<div class="warn">This meetup was cancelled by the host.</div>' : ''}${inviteCard(i)}
+    ${isHost && upcoming && !i.cancelled_at ? `<div class="card"><h3>Manage meetup</h3><p class="small muted">Change the time, café, topic, details or group size, or cancel. People you invited or who joined are notified in the app.</p>
+      <div class="row" style="gap:8px"><a class="btn sm" href="#/edit/${i.id}">Edit meetup</a><button type="button" class="btn ghost sm" id="cancelMeetup">Cancel meetup</button></div></div>` : ''}
     <div class="card"><h3>Where</h3><p class="muted">☕ <b>${esc(i.shop_name)}</b>${i.shop_address ? ' · ' + esc(i.shop_address) : ''}</p><div class="map map-sm" id="dmap" role="img" aria-label="Map of ${esc(i.shop_name)}"></div>
     <p class="small" style="margin:10px 0 0"><a href="${esc(mapsLink(i.shop_name, i.shop_address, i.shop_lat, i.shop_lng))}" target="_blank" rel="noopener">Open in Maps ↗</a></p>
-    ${i.my_status === 'host' ? `<p class="small muted" style="margin-top:12px">Invited ${i.counts.total} within ${esc(miles(i.radius_mi ?? RADIUS_MAX))} · ${i.going.length} going · ${i.counts.declined || 0} declined · ${i.counts.pending || 0} pending</p>` : ''}</div>
+    ${i.my_status === 'host' ? `<p class="small muted" style="margin-top:12px">${Number(i.accepted_count) + 1} of ${Number(i.max_attendees) + 1} going, including you · Invited ${i.counts.total} within ${esc(miles(i.radius_mi ?? RADIUS_MAX))} · ${i.going.length} ${i.going.length === 1 ? 'guest' : 'guests'} joined · ${i.counts.declined || 0} declined · ${i.counts.pending || 0} pending</p>` : ''}</div>
     ${i.creator_id !== me.id ? `<div class="card"><h3>Hosted by <a href="#/user/${i.creator_id}">${esc(i.creator_name)}</a></h3><p class="small muted">Something off? Blocking hides you from each other; reports go to the CoffeeBuds team.</p>
       <div class="row" style="gap:8px"><button class="btn ghost sm" id="block">Block ${esc(i.creator_name.split(' ')[0])}</button><button class="btn ghost sm" id="report">Report</button></div></div>` : ''}
     ${SAFETY}</div>`;
@@ -425,7 +440,11 @@ async function inviteDetail(id) {
     if (!reason.trim()) return toast('Please describe what happened.');
     try { await api(`/users/${i.creator_id}/report`, { method: 'POST', body: { reason: reason.slice(0, 1000), invite_id: i.id } }); toast('Thanks — your report was sent.'); } catch (e) { toast(e.message); }
   });
-  bindRsvp(app, () => inviteDetail(id));
+  bindRsvp(app, () => inviteDetail(id)); bindJoin(app, () => inviteDetail(id));
+  $('#cancelMeetup')?.addEventListener('click', async () => {
+    if (!confirm('Cancel this meetup? Everyone you invited or who joined will be notified.')) return;
+    try { await api(`/invites/${i.id}/cancel`, { method: 'POST' }); toast('Meetup cancelled.'); location.hash = '#/meetups'; } catch (e) { toast(e.message); }
+  });
   if (window.L) {
     const m = L.map('dmap', { scrollWheelZoom: false, dragging: !L.Browser.mobile }).setView([i.shop_lat, i.shop_lng], 15); tiles(m);
     L.marker([i.shop_lat, i.shop_lng], { icon: cafeIcon(), keyboard: false }).addTo(m).bindTooltip(esc(i.shop_name));
@@ -467,7 +486,8 @@ async function newMeetup() {
        <p class="small muted" id="radiusHint" style="margin:6px 0 0"></p></div></div>
    <div class="card"><h3>3 · When &amp; details</h3><div class="grid two">
      <div class="field"><label for="when">Date &amp; time</label><input id="when" type="datetime-local" value="${local}"></div>
-     <div class="field"><label for="max">Max attendees</label><input id="max" type="number" min="1" max="50" value="4"></div></div>
+     <div class="field"><label for="max">Group size (including you)</label><select id="max">${[2, 3, 4, 5, 6].map((n) => `<option value="${n}" ${n === 4 ? 'selected' : ''}>${n} people</option>`).join('')}</select>
+       <p class="small muted" style="margin:6px 0 0">CoffeeBuds groups stay small: 2 to 6 people, counting you.</p></div></div>
      <div class="field"><label for="note">Note (optional)</label><textarea id="note" rows="3" maxlength="500" placeholder="I'll grab a table by the window — beginners welcome!"></textarea></div>
      <button class="btn caramel" type="submit">Send invites</button></div>${SAFETY}</form>`;
   const radius = bindRange('radius', (v) => { $('#radiusHead').textContent = miles(v); circle?.setRadius(v * MI_M);
@@ -552,11 +572,95 @@ async function newMeetup() {
     if (!$('#when').value) errs.push('Choose a date and time.');
     if (errs.length) { $('#err').innerHTML = `<div class="error">${errs.join('<br>')}</div>`; scrollTo({ top: 0, behavior: 'smooth' }); return; }
     try {
-      const r = await api('/invites', { method: 'POST', body: { role, topic: $('#topic').value, starts_at: new Date($('#when').value).toISOString(), note: $('#note').value, max_attendees: $('#max').value, radius_mi: radius(),
+      const r = await api('/invites', { method: 'POST', body: { role, topic: $('#topic').value, starts_at: new Date($('#when').value).toISOString(), note: $('#note').value, max_attendees: Math.max(1, Number($('#max').value) - 1), radius_mi: radius(),
         shop: shop.id ? { id: shop.id } : { name: shop.name.trim(), address: shop.address, lat: shop.lat, lng: shop.lng, osm_id: shop.osm_id || undefined } } });
       toast(r.recipients ? `Invite sent to ${r.recipients} ${r.recipients === 1 ? 'person' : 'people'} within ${miles(r.radius_mi)} ☕` : `Meetup created — no matches within ${miles(r.radius_mi)} yet.`);
       location.hash = '#/meetups';
     } catch (err) { $('#err').innerHTML = `<div class="error">${esc(err.message)}</div>`; scrollTo({ top: 0, behavior: 'smooth' }); }
+  };
+}
+
+
+// ---------- Nearby meetups ----------
+async function nearby() {
+  const render = async () => {
+    const d = await api('/meetups/nearby');
+    const list = d.meetups || [];
+    const match = list.filter((i) => i.topic_match), rest = list.filter((i) => !i.topic_match);
+    const card = (i) => inviteCard({ ...i, my_status: i.my_status || 'nearby' });
+    app.innerHTML = `<div class="row between pagehead"><div><h1 style="margin:0">Nearby meetups</h1><p class="muted" style="margin:6px 0 0">Upcoming coffee meetups within ${esc(miles(d.radius_mi))} of your ZIP code area. Meetups that match your topics are listed first.</p></div>
+      <a class="btn caramel sm" href="#/new">+ New meetup</a></div>
+      ${d.needs_location ? empty('📍', 'Add your ZIP code first', 'We use your ZIP code area and travel radius to find meetups near you.', '<a class="btn" href="#/profile">Go to profile</a>') : `
+      <div class="section-title"><h2>Matches your topics</h2><span class="small muted">${match.length}</span></div>
+      <div class="stack">${match.length ? match.map(card).join('') : '<p class="muted small">No open meetups match your topics right now. Add more topics in <a href="#/profile">your profile</a>, or start your own meetup.</p>'}</div>
+      <div class="section-title"><h2>Other meetups nearby</h2><span class="small muted">${rest.length}</span></div>
+      <div class="stack">${rest.length ? rest.map(card).join('') : '<p class="muted small">No other open meetups nearby right now.</p>'}</div>`}`;
+    bindJoin(app, render); bindRsvp(app, render);
+  };
+  await render();
+}
+
+// ---------- Forgot password ----------
+function forgotView() {
+  $('#topbar').hidden = true;
+  app.innerHTML = `<div class="container" style="max-width:560px;padding-top:40px"><div class="card">
+    <p class="eyebrow">Account help</p><h1 style="font-size:34px">Forgot your password?</h1>
+    <p class="muted">CoffeeBuds doesn't send password-reset emails yet. To get back into your account, email us from the email address on your account and we'll help you reset your password.</p>
+    <div class="field"><label for="fpEmail">Your account email (optional)</label><input id="fpEmail" type="email" autocomplete="email" maxlength="254" placeholder="you@example.com"></div>
+    <div class="row" style="gap:8px"><a class="btn caramel" id="fpMail" href="mailto:alex.tuners@gmail.com?subject=${encodeURIComponent('CoffeeBuds password help')}">Email support</a>
+      <button type="button" class="btn ghost" id="fpCopy">Copy support email</button></div>
+    <p class="small muted" style="margin-top:14px">Support email: <b>alex.tuners@gmail.com</b>. For your safety, send it from the address you signed up with.</p>
+    <p class="small" style="margin-top:18px"><a href="#/login">← Back to log in</a> · <a href="/support">Support &amp; FAQ</a></p>
+  </div></div>`;
+  const link = () => { const e = $('#fpEmail').value.trim(); return `mailto:alex.tuners@gmail.com?subject=${encodeURIComponent('CoffeeBuds password help')}${e ? '&body=' + encodeURIComponent(`Hi, I forgot my CoffeeBuds password. My account email is ${e}.`) : ''}`; };
+  $('#fpEmail').addEventListener('input', () => { $('#fpMail').href = link(); });
+  $('#fpCopy').onclick = async () => { try { await navigator.clipboard.writeText('alex.tuners@gmail.com'); toast('Support email copied'); } catch { toast('Support email: alex.tuners@gmail.com'); } };
+}
+
+// ---------- Host: edit meetup ----------
+async function editMeetup(id) {
+  const i = await api('/invites/' + id);
+  if (i.my_status !== 'host') { app.innerHTML = '<div class="error">Only the host can edit this meetup.</div>'; return; }
+  if (i.cancelled_at || new Date(i.starts_at) < Date.now()) { app.innerHTML = `<div class="error">This meetup can no longer be edited.</div><p><a href="#/invite/${i.id}">← Back to meetup</a></p>`; return; }
+  let shop = { id: i.shop_id, name: i.shop_name, address: i.shop_address, lat: i.shop_lat, lng: i.shop_lng };
+  const d = new Date(i.starts_at), local = new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 16);
+  const size = Number(i.max_attendees) + 1, maxSize = Math.max(6, size), joined = Number(i.accepted_count) + 1;
+  const sizes = []; for (let n = Math.max(2, joined); n <= maxSize; n++) sizes.push(n);
+  app.innerHTML = `<a href="#/invite/${i.id}" class="small">← Back to meetup</a>
+  <div class="pagehead" style="margin-top:12px"><h1>Edit meetup</h1><p class="muted" style="margin:-6px 0 0">People you invited or who joined get a notification when something changes.</p></div>
+  <form id="ef" class="card stack" novalidate><div id="err"></div>
+    <div class="field"><label for="topic">Topic</label><input id="topic" maxlength="60" value="${esc(i.topic_label)}"></div>
+    <div class="grid two"><div class="field"><label for="when">Date &amp; time</label><input id="when" type="datetime-local" value="${local}"></div>
+      <div class="field"><label for="max">Group size (including you)</label><select id="max">${sizes.map((n) => `<option value="${n}" ${n === size ? 'selected' : ''}>${n} people</option>`).join('')}</select>
+      <p class="small muted" style="margin:6px 0 0">${joined} going so far, counting you.</p></div></div>
+    <div class="field"><label for="note">Note (optional)</label><textarea id="note" rows="3" maxlength="500">${esc(i.note || '')}</textarea></div>
+    <div class="field"><label>Coffee shop</label>
+      <div class="chosen-cafe" id="chosen"><div class="chosen-name">☕ ${esc(shop.name)}</div><div class="small muted">${esc(shop.address || '')}</div></div>
+      <div class="cafe-search" role="search" style="margin-top:8px"><input id="cq" type="search" maxlength="120" placeholder="Search a different café" aria-label="Search a different café"><button class="btn sm" type="button" id="cgo">Search</button></div>
+      <div class="shoplist" id="shoplist" hidden></div></div>
+    <div class="row" style="gap:8px"><button class="btn caramel" type="submit">Save changes</button><a class="btn ghost" href="#/invite/${i.id}">Cancel</a></div>
+  </form>`;
+  const drawShop = () => { $('#chosen').innerHTML = `<div class="chosen-name">☕ ${esc(shop.name)}</div><div class="small muted">${esc(shop.address || '')}</div>`; };
+  $('#cgo').onclick = async () => {
+    const q = $('#cq').value.trim(); if (q.length < 3) return toast('Type a café name or address (3+ characters).');
+    const el = $('#shoplist'); el.hidden = false; el.innerHTML = '<p class="small muted" style="padding:12px">Searching…</p>';
+    try {
+      const r = await api(`/places/search?q=${encodeURIComponent(q)}&lat=${Number(shop.lat).toFixed(4)}&lng=${Number(shop.lng).toFixed(4)}`);
+      el.innerHTML = r.length ? r.map((s, n) => `<button type="button" class="shopitem" data-i="${n}"><span><b>${esc(s.name || 'Unnamed place')}</b><span class="small muted d-block">${esc(s.address || '')}</span></span></button>`).join('') : '<p class="small muted" style="padding:12px">No places found. Try a different search.</p>';
+      el.querySelectorAll('.shopitem').forEach((b) => (b.onclick = () => { shop = r[+b.dataset.i]; drawShop(); el.hidden = true; }));
+    } catch (e) { el.innerHTML = `<div class="warn" style="margin:8px">${esc(e.message)}</div>`; }
+  };
+  $('#cq').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); $('#cgo').click(); } };
+  $('#ef').onsubmit = async (e) => {
+    e.preventDefault();
+    const errs = [];
+    if (!$('#topic').value.trim()) errs.push('Pick or type a topic.');
+    if (!$('#when').value) errs.push('Choose a date and time.');
+    if (errs.length) { $('#err').innerHTML = `<div class="error">${errs.join('<br>')}</div>`; return; }
+    const body = { topic: $('#topic').value, starts_at: new Date($('#when').value).toISOString(), note: $('#note').value, max_attendees: Math.max(1, Number($('#max').value) - 1) };
+    if (shop.id !== i.shop_id || shop.name !== i.shop_name) body.shop = shop.id ? { id: shop.id } : { name: shop.name, address: shop.address, lat: shop.lat, lng: shop.lng, osm_id: shop.osm_id || undefined };
+    try { const r = await api('/invites/' + i.id, { method: 'PUT', body }); toast(r.changed?.length ? 'Meetup updated — everyone invited was notified' : 'No changes to save'); location.hash = '#/invite/' + i.id; }
+    catch (err) { $('#err').innerHTML = `<div class="error">${esc(err.message)}</div>`; }
   };
 }
 
@@ -589,10 +693,10 @@ async function profile() {
        <p class="small muted" style="margin:6px 0 0">Measured from the coffee shop to the center of your ZIP code. Hosts choose their own radius too — you're only invited when you're inside both.</p></div>
      <div class="row between"><button class="btn" type="submit">Save profile</button><button type="button" class="btn ghost sm" data-logout>Sign out</button></div>
      ${isNativeApp() ? '' : `<div class="install-card"><div><b>CoffeeBuds on your phone</b><div class="small muted">Add it to your home screen for one-tap coffee plans.</div></div>${installControl('button')}</div>`}</form>
-   <div class="card"><h3>Your topics</h3><p class="small muted">Free text is fine — we match case-insensitively.</p>
+   <div class="card"><h3>Your topics</h3><p class="small muted">Free text is fine — we match similar topics too, like “AI” and “AI tools”.</p>
      <form id="tf" class="row" style="flex-wrap:nowrap;margin:12px 0"><input id="tnew" placeholder="e.g. Sourdough baking" maxlength="60">
        <select id="trole" style="width:auto"><option value="learn">Want to learn</option><option value="teach">Can teach</option></select><button class="btn sm">Add</button></form>
-     <div id="tlist"></div><button class="btn caramel block" id="tsave" style="margin-top:16px">Save topics</button></div>
+     <div id="tlist"></div><p class="small muted" style="margin:14px 0 0">Topics save automatically when you add or remove one. <span id="tsaveMsg" aria-live="polite"></span></p></div>
    <div class="card"><h3>Blocked people</h3><div id="blist" class="small muted">Loading…</div>
      <p class="small muted" style="margin-top:10px">We never ask for your address. Only your ZIP code's general area is used for matching, and other members only see rounded distances.</p></div>
    <div class="card account-card" id="account"><h3>Account</h3>
@@ -635,25 +739,41 @@ async function profile() {
     el.innerHTML = l.length ? l.map((b) => `<div class="row between" style="margin:6px 0"><span>${esc(b.name)}</span><button class="btn ghost sm" data-unblock="${b.id}">Unblock</button></div>`).join('') : 'Nobody. You can block someone from their profile, a meetup they host, or one of their photos.';
     el.querySelectorAll('[data-unblock]').forEach((x) => (x.onclick = async () => { await api(`/users/${x.dataset.unblock}/block`, { method: 'DELETE' }).catch((e) => toast(e.message)); drawBlocks(); })); };
   drawBlocks();
+  let savingTopics = Promise.resolve();
+  const saveTopics = () => {
+    const snapshot = topics.map((t) => ({ label: t.label, role: t.role }));
+    const msg = $('#tsaveMsg'); if (msg) msg.textContent = 'Saving…';
+    savingTopics = savingTopics.then(async () => {
+      try {
+        const u = await api('/topics', { method: 'PUT', body: { topics: snapshot } });
+        me = u; if ($('#tsaveMsg')) $('#tsaveMsg').textContent = 'Saved';
+        if (u.delivered) toast(`${u.delivered} nearby meetup${u.delivered === 1 ? '' : 's'} matching your topics ${u.delivered === 1 ? 'is' : 'are'} in your invites`);
+      } catch (e) { if ($('#tsaveMsg')) $('#tsaveMsg').textContent = ''; toast(e.message); }
+    });
+    return savingTopics;
+  };
   const drawTopics = () => {
     const sec = (r, title) => { const l = topics.filter((t) => t.role === r);
       return `<p class="small" style="font-weight:600;margin:12px 0 6px">${title}</p><div class="chips">${l.length ? l.map((t) => `<span class="chip ${r}">${esc(t.label)}<button type="button" data-del="${topics.indexOf(t)}" aria-label="Remove">×</button></span>`).join('') : '<span class="small muted">None yet</span>'}</div>`; };
     $('#tlist').innerHTML = sec('learn', '📖 Want to learn') + sec('teach', '🎓 Can teach / have experience');
-    app.querySelectorAll('[data-del]').forEach((b) => (b.onclick = () => { topics.splice(+b.dataset.del, 1); drawTopics(); }));
+    app.querySelectorAll('[data-del]').forEach((b) => (b.onclick = () => { topics.splice(+b.dataset.del, 1); drawTopics(); saveTopics(); }));
   };
   drawTopics();
   $('#tf').onsubmit = (e) => { e.preventDefault(); const label = $('#tnew').value.trim(); if (!label) return;
     const norm = label.toLowerCase().replace(/\s+/g, ' ');
     if (topics.some((t) => t.label.toLowerCase().replace(/\s+/g, ' ') === norm && t.role === $('#trole').value)) return toast('Already added.');
-    topics.push({ label, role: $('#trole').value }); $('#tnew').value = ''; drawTopics(); };
-  $('#tsave').onclick = async () => { try { me = await api('/topics', { method: 'PUT', body: { topics } }); toast('Topics saved'); } catch (e) { toast(e.message); } };
+    topics.push({ label, role: $('#trole').value }); $('#tnew').value = ''; drawTopics(); saveTopics(); $('#tnew').focus(); };
+  // A topic typed but not added yet is saved when leaving the field or the page, so it can't get lost.
+  const commitTyped = () => { const el = $('#tnew'); if (el && el.value.trim() && $('#tf')) { $('#tf').requestSubmit ? $('#tf').requestSubmit() : $('#tf').dispatchEvent(new Event('submit', { cancelable: true })); } };
+  $('#tnew').addEventListener('blur', (e) => { if ($('#tf')?.contains(e.relatedTarget)) return; setTimeout(commitTyped, 150); });
+  window.addEventListener('hashchange', commitTyped, { once: true });
   $('#zip').addEventListener('input', (e) => { const v = e.target.value.replace(/\D/g, '').slice(0, 5); if (v !== e.target.value) e.target.value = v; $('#zipErr').textContent = ''; });
   $('#pf').onsubmit = async (e) => {
     e.preventDefault();
     const zip = $('#zip').value.trim();
     if (zip && !/^\d{5}$/.test(zip)) { $('#zipErr').textContent = 'Enter a 5-digit US ZIP code.'; return $('#zip').focus(); }
     if (!zip && !me.has_location) { $('#zipErr').textContent = 'Enter your ZIP code so we can match you with meetups nearby.'; return $('#zip').focus(); }
-    try { me = await api('/profile', { method: 'PUT', body: { name: $('#name').value, ...(zip && zip !== me.zip ? { zip } : {}), max_distance_mi: maxDist() } }); toast('Profile saved'); profile(); }
+    try { me = await api('/profile', { method: 'PUT', body: { name: $('#name').value, ...(zip && zip !== me.zip ? { zip } : {}), max_distance_mi: maxDist() } }); toast(me.delivered ? `Profile saved · ${me.delivered} nearby meetup${me.delivered === 1 ? '' : 's'} added to your invites` : 'Profile saved'); profile(); }
     catch (err) { $('#perr').innerHTML = `<div class="error">${esc(err.message)}</div>`; }
   };
 }

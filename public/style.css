@@ -383,3 +383,20 @@ input.range:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 5px rgba(156,12
 /* Photo cards: avatar + "Name · time" on the first line, Report/Block on their own line so narrow columns never squeeze the name. */
 .post .by{flex-wrap:wrap;row-gap:0}.post .by>.small{flex:1 1 0;min-width:0}.post .by>.small b{white-space:nowrap}
 .post .by>.post-actions{flex-basis:100%;justify-content:flex-end}
+
+/* Review fixes: phone layout */
+.forgot-link{text-align:right;margin:-6px 0 14px}
+.pill.status-declined{opacity:.9}
+@media (max-width:760px){
+  /* Show the whole landing description instead of cutting it off after two lines */
+  .auth .hero-sub{display:block;-webkit-line-clamp:unset;overflow:visible}
+  /* Bottom nav labels stay on one line */
+  .nav a{white-space:nowrap;letter-spacing:.04em;padding:10px 3px;font-size:9.5px}
+  .nav a::after{left:3px;right:3px}
+}
+@media (max-width:360px){
+  .nav a{font-size:8.5px;letter-spacing:.02em;padding:10px 2px}
+  .nav a.bell{padding:10px 4px}
+}
+/* Grid children may otherwise force the column wider than the screen (profile at 320px) */
+.grid > *{min-width:0}

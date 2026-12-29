@@ -104,7 +104,7 @@ test('tab marker lives in sessionStorage and is cleared on logout', () => {
 test('auth form: "Keep me signed in" unchecked by default, hidden in the app, and the app always sends remember', () => {
   assert.match(app, /<input id="remember" type="checkbox">/);
   assert.doesNotMatch(app, /id="remember"[^>]*checked/);
-  assert.match(app, /\$\{isStandalone\(\) \? '' : `<label class="check keep-signed-in"/);
+  assert.match(app, /<label class="check keep-signed-in" for="remember">/);
   assert.match(app, /const remember = isStandalone\(\) \|\| !!\$\('#remember'\)\?\.checked;/);
   assert.match(app, /name: \$\('#name'\)\?\.value, remember \}/);
   assert.doesNotMatch(app, /beforeunload|pagehide/, 'no unload-time logout');
