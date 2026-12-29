@@ -23,6 +23,38 @@ function normalizeTopic(t) {
   return String(t || '').trim().toLowerCase().replace(/\s+/g, ' ');
 }
 
+// Words that carry no topic meaning on their own; a topic made only of these never loosely matches another.
+const STOP_WORDS = new Set(['a', 'an', 'the', 'and', 'or', 'of', 'to', 'for', 'in', 'on', 'with', 'my', 'your', 'how', 'basic', 'intro', 'introduction', 'beginn', 'advanced', 'tip', '101', 'learn', 'learning', 'teach', 'teaching', 'class', 'classe', 'lesson', 'lesson', 'course', 'course', 'help', 'tip', 'beginn', 'skill', 'skills']);
+
+// Light stemming: lowercase, strip punctuation, drop a trailing plural "s"/"es" (cookies -> cookie, classes -> class).
+function topicTokens(t) {
+  return normalizeTopic(t).replace(/[^\p{L}\p{N}+#]+/gu, ' ').split(' ').filter(Boolean).map((w) => {
+    if (w.length > 4 && /(s|x|z|ch|sh)es$/.test(w)) return w.slice(0, -2);
+    if (w.length > 3 && w.endsWith('s') && !w.endsWith('ss')) return w.slice(0, -1);
+    return w;
+  });
+}
+
+/**
+ * Forgiving topic match: equal after normalizing, or every meaningful word of the shorter topic appears in the longer one
+ * ("AI" ~ "AI tools", "cookie" ~ "Baking cookies"). Single short words (< 3 chars, except "ai") and filler words don't
+ * loosely match, so "C" never matches "C++" and "tips" never matches "photography tips".
+ */
+function topicsMatch(a, b) {
+  const na = normalizeTopic(a), nb = normalizeTopic(b);
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  const ta = topicTokens(a), tb = topicTokens(b);
+  if (!ta.length || !tb.length) return false;
+  if (ta.join(' ') === tb.join(' ')) return true;
+  const [short, long] = ta.length <= tb.length ? [ta, tb] : [tb, ta];
+  const meaningful = short.filter((w) => !STOP_WORDS.has(w));
+  if (!meaningful.length) return false;
+  if (meaningful.length === 1 && meaningful[0].length < 3 && meaningful[0] !== 'ai') return false;
+  const set = new Set(long);
+  return meaningful.every((w) => set.has(w));
+}
+
 function oppositeRole(role) {
   if (role === 'learn') return 'teach';
   if (role === 'teach') return 'learn';
@@ -42,7 +74,7 @@ function findRecipients(users, shop, invite, radius = MATCH_RADIUS_MI) {
   for (const u of users) {
     if (u.id === invite.creatorId) continue;
     if (u.lat == null || u.lng == null || isNaN(u.lat) || isNaN(u.lng)) continue;
-    if (!(u.topics || []).some((t) => normalizeTopic(t.topic) === topic && t.role === want)) continue;
+    if (!(u.topics || []).some((t) => t.role === want && topicsMatch(t.topic, topic))) continue;
     const limit = Math.min(clampRadius(radius) ?? MATCH_RADIUS_MI, clampRadius(u.max_distance_mi) ?? MATCH_RADIUS_MI);
     const d = haversineMiles(shop.lat, shop.lng, u.lat, u.lng);
     if (d <= limit) out.push({ userId: u.id, distance: Math.round(d * 10) / 10 });
@@ -50,4 +82,4 @@ function findRecipients(users, shop, invite, radius = MATCH_RADIUS_MI) {
   return out.sort((a, b) => a.distance - b.distance);
 }
 
-module.exports = { haversineMiles, normalizeTopic, oppositeRole, findRecipients, clampRadius, MATCH_RADIUS_MI, MIN_RADIUS_MI };
+module.exports = { haversineMiles, normalizeTopic, topicsMatch, topicTokens, oppositeRole, findRecipients, clampRadius, MATCH_RADIUS_MI, MIN_RADIUS_MI };
