@@ -31,7 +31,7 @@ async function buildPeek(db, now = Date.now()) {
   const invRows = await db.all(`SELECT i.role, i.topic_label, i.starts_at, i.max_attendees, i.radius_mi, u.name,
       (SELECT COUNT(*) FROM invite_recipients r WHERE r.invite_id=i.id AND r.status='accepted') going
     FROM invites i JOIN users u ON u.id=i.creator_id
-    WHERE u.suspended_at IS NULL AND i.starts_at >= ?
+    WHERE u.suspended_at IS NULL AND i.cancelled_at IS NULL AND i.starts_at >= ?
       AND NOT EXISTS (SELECT 1 FROM reports rp WHERE rp.invite_id=i.id AND rp.status<>'dismissed')
     ORDER BY i.starts_at LIMIT 20`, [nowIso]);
   const upcoming = invRows.filter((i) => n(i.going) < n(i.max_attendees)).map((i) => {
@@ -50,7 +50,7 @@ async function buildPeek(db, now = Date.now()) {
   const photos = photoRows.filter((p) => /^[a-f0-9]{32}$/.test(String(p.image_id)))
     .map((p) => ({ image_url: '/img/' + p.image_id, width: n(p.width) || null, height: n(p.height) || null, topic: safeLabel(p.topic_label) }));
   const photoCount = n((await db.get(`SELECT COUNT(*) n FROM posts p JOIN users u ON u.id=p.user_id WHERE ${photoWhere}`)).n);
-  const upcomingCount = n((await db.get(`SELECT COUNT(*) n FROM invites i JOIN users u ON u.id=i.creator_id WHERE u.suspended_at IS NULL AND i.starts_at >= ?`, [nowIso])).n);
+  const upcomingCount = n((await db.get(`SELECT COUNT(*) n FROM invites i JOIN users u ON u.id=i.creator_id WHERE u.suspended_at IS NULL AND i.cancelled_at IS NULL AND i.starts_at >= ?`, [nowIso])).n);
 
   return {
     generated_at: nowIso,

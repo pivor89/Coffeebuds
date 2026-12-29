@@ -79,6 +79,8 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS zip TEXT;
 -- Device push tokens (iOS app, APNs). One row per device token; deleted with the account or on sign-out.
 CREATE TABLE IF NOT EXISTS push_tokens (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, platform TEXT NOT NULL DEFAULT 'ios', created_at TEXT DEFAULT ${PG_NOW});
 CREATE INDEX IF NOT EXISTS idx_push_tokens_user ON push_tokens(user_id);
+-- Host can cancel a meetup; cancelled meetups stay visible to the host and people who joined, marked as cancelled.
+ALTER TABLE invites ADD COLUMN IF NOT EXISTS cancelled_at TEXT;
 `;
 
 // ---------------- SQLite (sql.js) backend ----------------
@@ -101,6 +103,7 @@ const sqlite = {
     }
     sdb.exec(`CREATE TABLE IF NOT EXISTS push_tokens (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, platform TEXT NOT NULL DEFAULT 'ios', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
       CREATE INDEX IF NOT EXISTS idx_push_tokens_user ON push_tokens(user_id);`);
+    try { sdb.exec('ALTER TABLE invites ADD COLUMN cancelled_at TEXT'); } catch { /* column already there */ }
     sdb.exec('CREATE TABLE IF NOT EXISTS admin_actions (id INTEGER PRIMARY KEY, actor TEXT NOT NULL, action TEXT NOT NULL, target_type TEXT NOT NULL, target_id INTEGER, reason TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP)');
     sqlite.save();
   },
