@@ -12,7 +12,7 @@ const peek = require('./src/peek');
 const push = require('./src/push');
 const pages = require('./src/pages');
 const zipcodes = require('./src/zip');
-const { findRecipients, normalizeTopic, haversineMiles, clampRadius, MATCH_RADIUS_MI } = require('./src/matching');
+const { findRecipients, normalizeTopic, topicsMatch, haversineMiles, clampRadius, MATCH_RADIUS_MI } = require('./src/matching');
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
@@ -274,7 +274,8 @@ app.put('/api/profile', auth, async (req, res) => {
   if (max_distance_mi != null && max_distance_mi !== '' && maxDist == null) return bad(res, 'Distance must be a number of miles between 1 and 15.');
   await db.run('UPDATE users SET name=?,max_distance_mi=COALESCE(?,max_distance_mi) WHERE id=?', [name.trim(), maxDist, req.session.userId]);
   if (loc) await db.run('UPDATE users SET zip=?,lat=?,lng=?,location_label=? WHERE id=?', [loc.zip, loc.lat, loc.lng, loc.label, req.session.userId]);
-  res.json(await userPayload(req.session.userId));
+  const delivered = await deliverExistingMeetups(req.session.userId);
+  res.json({ ...(await userPayload(req.session.userId)), delivered });
 });
 // Profile photo: client sends the (already resized) image bytes; we sniff, re-encode to 512px WebP without metadata and store it.
 const ownImageId = (url) => (typeof url === 'string' && /^\/img\/([a-f0-9]{32})$/.exec(url)?.[1]) || null;
@@ -310,7 +311,8 @@ app.put('/api/topics', auth, async (req, res) => {
     await db.run('DELETE FROM topics WHERE user_id=?', [req.session.userId]);
     for (const c of clean) await db.run('INSERT INTO topics(user_id,topic,label,role) VALUES (?,?,?,?)', [req.session.userId, c.topic, c.label, c.role]);
   });
-  res.json(await userPayload(req.session.userId));
+  const delivered = await deliverExistingMeetups(req.session.userId);
+  res.json({ ...(await userPayload(req.session.userId)), delivered });
 });
 app.get('/api/topics/popular', auth, async (req, res) =>
   res.json(await db.all('SELECT topic, MIN(label) label, COUNT(*) n FROM topics GROUP BY topic ORDER BY n DESC LIMIT 20')));
@@ -421,6 +423,7 @@ app.get('/api/shops/nearby', auth, async (req, res) => {
 });
 
 // ---------- Invites ----------
+const MIN_GUESTS = 1, MAX_GUESTS = 5, DEFAULT_GUESTS = 3; // guests besides the host -> groups of 2 to 6 people
 const userErr = (m) => Object.assign(new Error(m), { user: true });
 async function resolveShop(body, creator) {
   const s = body.shop || {};
@@ -445,8 +448,10 @@ app.post('/api/invites', auth, inviteLimiter, async (req, res) => {
   if (isNaN(when)) return bad(res, 'Choose a valid date and time.');
   if (when < Date.now() - 60000) return bad(res, 'Meetup time must be in the future.');
   if (when > Date.now() + 366 * 864e5) return bad(res, 'Meetup must be within the next year.');
-  const max = parseInt(b.max_attendees ?? 4, 10);
-  if (!(max >= 1 && max <= 50)) return bad(res, 'Max attendees must be between 1 and 50.');
+  // max_attendees = guests who can join, not counting the host. Support says groups stay small (2 to 6 people including the host),
+  // so 1 to 5 guests. Default 3 guests = a group of up to 4.
+  const max = parseInt(b.max_attendees ?? DEFAULT_GUESTS, 10);
+  if (!(max >= MIN_GUESTS && max <= MAX_GUESTS)) return bad(res, `Group size must be ${MIN_GUESTS + 1} to ${MAX_GUESTS + 1} people, including you.`);
   const radius = clampRadius(b.radius_mi); // integer 1-15, default 15
   if (radius == null) return bad(res, 'Invite radius must be a number of miles between 1 and 15.');
   try {
@@ -455,7 +460,7 @@ app.post('/api/invites', auth, inviteLimiter, async (req, res) => {
       const id = await db.run('INSERT INTO invites(creator_id,shop_id,role,topic,topic_label,starts_at,note,max_attendees,radius_mi) VALUES (?,?,?,?,?,?,?,?,?)',
         [me, shop.id, b.role, topic, topicLabel, when.toISOString(), String(b.note || '').slice(0, 500) || null, max, radius]);
       const users = await db.all('SELECT id,lat,lng,max_distance_mi FROM users WHERE lat IS NOT NULL AND suspended_at IS NULL');
-      const topics = await db.all('SELECT user_id,topic,role FROM topics WHERE topic=?', [topic]);
+      const topics = await db.all('SELECT user_id,topic,role FROM topics'); // forgiving topic match happens in findRecipients
       users.forEach((u) => (u.topics = topics.filter((t) => t.user_id === u.id)));
       const blocked = await blockedWith(me);
       const recips = findRecipients(users.filter((u) => !blocked.has(u.id)), shop, { creatorId: me, role: b.role, topic }, radius);
@@ -485,7 +490,7 @@ const notBlocked = `AND u.suspended_at IS NULL AND i.creator_id NOT IN (SELECT b
 app.get('/api/invites/inbox', auth, async (req, res) => {
   const role = ['learn', 'teach'].includes(req.query.role) ? req.query.role : null;
   const rows = (await db.all(`${INVITE_SELECT} JOIN invite_recipients r ON r.invite_id=i.id
-    WHERE r.user_id=? ${role ? 'AND i.role=?' : ''} AND i.starts_at >= ? ${notBlocked} ORDER BY i.starts_at`,
+    WHERE r.user_id=? ${role ? 'AND i.role=?' : ''} AND i.starts_at >= ? AND i.cancelled_at IS NULL ${notBlocked} ORDER BY i.starts_at`,
     [req.session.userId, ...(role ? [role] : []), oneDayAgo(), req.session.userId, req.session.userId]));
   const mine = await db.all('SELECT invite_id,status,distance_mi FROM invite_recipients WHERE user_id=?', [req.session.userId]);
   res.json(await Promise.all(rows.map(async (i) => { const m = mine.find((x) => x.invite_id === i.id); return { ...i, my_status: m.status, distance_mi: m.distance_mi, going: await going(i.id, req.session.userId) }; })));
@@ -493,10 +498,12 @@ app.get('/api/invites/inbox', auth, async (req, res) => {
 app.get('/api/invites/:id', auth, async (req, res) => {
   const i = await db.get(`${INVITE_SELECT} WHERE i.id=?`, [req.params.id]);
   const r = await db.get('SELECT status,distance_mi FROM invite_recipients WHERE invite_id=? AND user_id=?', [req.params.id, req.session.userId]);
-  if (!i || (i.creator_id !== req.session.userId && !r)) return bad(res, 'Invite not found.', 404);
+  if (!i || (i.creator_id !== req.session.userId && !r && !(await nearbyVisible(req.session.userId, i)))) return bad(res, 'Invite not found.', 404);
   if (i.creator_id !== req.session.userId && (i.creator_suspended || (await blockedWith(req.session.userId)).has(i.creator_id))) return bad(res, 'Invite not found.', 404);
   const counts = await db.get(`SELECT COUNT(*) total, SUM(CASE WHEN status='declined' THEN 1 ELSE 0 END) declined, SUM(CASE WHEN status='pending' THEN 1 ELSE 0 END) pending FROM invite_recipients WHERE invite_id=?`, [i.id]);
-  res.json({ ...i, my_status: r?.status || 'host', distance_mi: r?.distance_mi, going: await going(i.id, req.session.userId), counts });
+  let dist = r?.distance_mi;
+  if (!r && i.creator_id !== req.session.userId) { const u = await db.get('SELECT lat,lng FROM users WHERE id=?', [req.session.userId]); if (u?.lat != null) dist = Math.round(haversineMiles(u.lat, u.lng, i.shop_lat, i.shop_lng) * 10) / 10; }
+  res.json({ ...i, my_status: i.creator_id === req.session.userId ? 'host' : (r?.status || 'nearby'), distance_mi: dist ?? null, going: await going(i.id, req.session.userId), counts });
 });
 app.post('/api/invites/:id/rsvp', auth, async (req, res) => {
   const status = req.body?.status;
@@ -505,6 +512,7 @@ app.post('/api/invites/:id/rsvp', auth, async (req, res) => {
   const r = i && await db.get('SELECT status FROM invite_recipients WHERE invite_id=? AND user_id=?', [i.id, req.session.userId]);
   if (!r) return bad(res, 'Invite not found.', 404);
   if (i.creator_suspended || (await blockedWith(req.session.userId)).has(i.creator_id)) return bad(res, 'Invite not found.', 404);
+  if (i.cancelled_at) return bad(res, 'This meetup was cancelled by the host.', 409);
   if (new Date(i.starts_at) < Date.now()) return bad(res, 'This meetup has already happened.');
   if (status === 'accepted' && r.status !== 'accepted' && i.accepted_count >= i.max_attendees) return bad(res, 'Sorry — this meetup is full.', 409);
   const me = await db.get('SELECT name FROM users WHERE id=?', [req.session.userId]);
@@ -523,6 +531,157 @@ app.get('/api/meetups', auth, async (req, res) => {
     upcoming: all.filter((i) => new Date(i.starts_at) >= now).sort((a, b) => a.starts_at.localeCompare(b.starts_at)),
     past: all.filter((i) => new Date(i.starts_at) < now).sort((a, b) => b.starts_at.localeCompare(a.starts_at)),
   });
+});
+
+
+// ---------- Nearby meetups (browse) ----------
+// Upcoming, open meetups hosted by other members whose café is within the viewer's travel radius (and the host's invite radius).
+// Meetups matching the viewer's topics come first, then the rest. Only café locations are shared; distances are rounded miles
+// measured from the viewer's ZIP-code area, never anyone's exact location.
+async function nearbyCandidates(me) {
+  const u = await db.get('SELECT id,lat,lng,max_distance_mi FROM users WHERE id=?', [me]);
+  if (!u || u.lat == null || u.lng == null) return { user: u, list: [] };
+  const myTopics = await db.all('SELECT topic,role FROM topics WHERE user_id=?', [me]);
+  const nowIso = new Date().toISOString();
+  const rows = await db.all(`${INVITE_SELECT} WHERE i.creator_id<>? AND i.starts_at >= ? AND i.cancelled_at IS NULL ${notBlocked} ORDER BY i.starts_at LIMIT 500`,
+    [me, nowIso, me, me]);
+  const mine = await db.all('SELECT invite_id,status FROM invite_recipients WHERE user_id=?', [me]);
+  const myRadius = clampRadius(u.max_distance_mi) ?? MATCH_RADIUS_MI;
+  const list = [];
+  for (const i of rows) {
+    const d = haversineMiles(u.lat, u.lng, i.shop_lat, i.shop_lng);
+    const limit = Math.min(myRadius, clampRadius(i.radius_mi) ?? MATCH_RADIUS_MI);
+    if (d > limit) continue;
+    const r = mine.find((x) => x.invite_id === i.id);
+    if (r && r.status === 'declined') continue;
+    const full = Number(i.accepted_count) >= Number(i.max_attendees);
+    if (full && r?.status !== 'accepted') continue;
+    // The host's role is the opposite of what invitees do: a "learn" meetup wants teachers, a "teach" meetup wants learners.
+    const want = i.role === 'learn' ? 'teach' : 'learn';
+    const topic_match = myTopics.some((t) => t.role === want && topicsMatch(t.topic, i.topic));
+    const related = !topic_match && myTopics.some((t) => topicsMatch(t.topic, i.topic));
+    list.push({ ...i, distance_mi: Math.round(d * 10) / 10, my_status: r?.status || null, topic_match, related, full });
+  }
+  list.sort((a, b) => (b.topic_match - a.topic_match) || (b.related - a.related) || a.starts_at.localeCompare(b.starts_at));
+  return { user: u, list };
+}
+app.get('/api/meetups/nearby', auth, async (req, res) => {
+  const { user, list } = await nearbyCandidates(req.session.userId);
+  const out = await Promise.all(list.slice(0, 60).map(async (i) => ({ ...i, going: await going(i.id, req.session.userId) })));
+  res.json({ needs_location: !user || user.lat == null, radius_mi: clampRadius(user?.max_distance_mi) ?? MATCH_RADIUS_MI, meetups: out });
+});
+// Can this member open this meetup from Nearby? (same rules as the nearby list, ignoring full/declined so joined meetups stay viewable)
+async function nearbyVisible(me, i) {
+  if (!i || i.creator_id === me || i.cancelled_at || i.creator_suspended) return false;
+  if (new Date(i.starts_at) < Date.now()) return false;
+  const u = await db.get('SELECT lat,lng,max_distance_mi FROM users WHERE id=?', [me]);
+  if (!u || u.lat == null) return false;
+  if ((await blockedWith(me)).has(i.creator_id)) return false;
+  const limit = Math.min(clampRadius(u.max_distance_mi) ?? MATCH_RADIUS_MI, clampRadius(i.radius_mi) ?? MATCH_RADIUS_MI);
+  return haversineMiles(u.lat, u.lng, i.shop_lat, i.shop_lng) <= limit;
+}
+// Join a nearby meetup without having been invited. Joining is immediate (same as accepting an invite) while there's room.
+app.post('/api/meetups/:id/join', auth, async (req, res) => {
+  const me = req.session.userId;
+  const i = await db.get(`${INVITE_SELECT} WHERE i.id=?`, [req.params.id]);
+  if (!i || i.creator_id === me) return bad(res, 'Meetup not found.', 404);
+  const r = await db.get('SELECT status FROM invite_recipients WHERE invite_id=? AND user_id=?', [i.id, me]);
+  if (!r && !(await nearbyVisible(me, i))) return bad(res, 'Meetup not found.', 404);
+  if (i.creator_suspended || (await blockedWith(me)).has(i.creator_id)) return bad(res, 'Meetup not found.', 404);
+  if (i.cancelled_at) return bad(res, 'This meetup was cancelled by the host.', 409);
+  if (new Date(i.starts_at) < Date.now()) return bad(res, 'This meetup has already happened.');
+  if (r?.status === 'accepted') return res.json({ ok: true, status: 'accepted' });
+  if (Number(i.accepted_count) >= Number(i.max_attendees)) return bad(res, 'Sorry — this meetup is full.', 409);
+  const u = await db.get('SELECT name,lat,lng FROM users WHERE id=?', [me]);
+  const dist = u.lat != null ? Math.round(haversineMiles(u.lat, u.lng, i.shop_lat, i.shop_lng) * 10) / 10 : null;
+  await db.tx(async () => {
+    if (r) await db.run(`UPDATE invite_recipients SET status='accepted', responded_at=CURRENT_TIMESTAMP WHERE invite_id=? AND user_id=?`, [i.id, me]);
+    else await db.run(`INSERT INTO invite_recipients(invite_id,user_id,distance_mi,status,responded_at) VALUES (?,?,?,'accepted',CURRENT_TIMESTAMP)`, [i.id, me, dist]);
+    await notify(i.creator_id, 'rsvp', `${u.name} is in for ${i.topic_label} at ${i.shop_name}`, i.id);
+  });
+  res.json({ ok: true, status: 'accepted' });
+});
+
+// When a member sets their ZIP code or topics, deliver matching upcoming meetups that were created before they joined
+// (or before they added the topic) to their invites, so a new member doesn't land in an empty app.
+async function deliverExistingMeetups(me) {
+  try {
+    const { list } = await nearbyCandidates(me);
+    const creatorNames = new Map();
+    let n = 0;
+    for (const i of list) {
+      if (!i.topic_match || i.my_status || i.full) continue;
+      await db.run('INSERT INTO invite_recipients(invite_id,user_id,distance_mi) VALUES (?,?,?) ON CONFLICT DO NOTHING', [i.id, me, i.distance_mi]);
+      await notify(me, 'invite', `${i.creator_name} ${i.role === 'learn' ? 'wants to learn' : 'can teach'} ${i.topic_label} at ${i.shop_name}`, i.id);
+      n++;
+    }
+    return n;
+  } catch (e) { console.error('deliverExistingMeetups:', e.message); return 0; }
+}
+
+// ---------- Host: edit / cancel ----------
+async function hostInvite(req, res) {
+  const i = await db.get(`${INVITE_SELECT} WHERE i.id=?`, [req.params.id]);
+  if (!i || i.creator_id !== req.session.userId) { bad(res, 'Meetup not found.', 404); return null; }
+  if (i.cancelled_at) { bad(res, 'This meetup was cancelled.', 409); return null; }
+  if (new Date(i.starts_at) < Date.now()) { bad(res, 'This meetup has already happened.'); return null; }
+  return i;
+}
+const fmtWhen = (iso) => new Date(iso).toLocaleString('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'UTC' }) + ' UTC';
+app.put('/api/invites/:id', auth, async (req, res) => {
+  const i = await hostInvite(req, res); if (!i) return;
+  const b = req.body || {};
+  const topicLabel = b.topic == null ? i.topic_label : String(b.topic).trim().slice(0, 60), topic = normalizeTopic(topicLabel);
+  if (!topic) return bad(res, 'Pick or type a topic.');
+  const role = b.role == null ? i.role : b.role;
+  if (!['learn', 'teach'].includes(role)) return bad(res, 'Choose "I want to learn" or "I can teach".');
+  let starts = i.starts_at;
+  if (b.starts_at != null && b.starts_at !== '') {
+    const when = new Date(String(b.starts_at).slice(0, 40));
+    if (isNaN(when)) return bad(res, 'Choose a valid date and time.');
+    if (when < Date.now() - 60000) return bad(res, 'Meetup time must be in the future.');
+    if (when > Date.now() + 366 * 864e5) return bad(res, 'Meetup must be within the next year.');
+    starts = when.toISOString();
+  }
+  let max = Number(i.max_attendees);
+  if (b.max_attendees != null && b.max_attendees !== '') {
+    max = parseInt(b.max_attendees, 10);
+    // Older meetups may be larger than today's 2-6 limit; they can keep or lower their size, but not raise it past the limit.
+    const ceiling = Math.max(MAX_GUESTS, Number(i.max_attendees));
+    if (!(max >= MIN_GUESTS && max <= ceiling)) return bad(res, `Group size must be ${MIN_GUESTS + 1} to ${ceiling + 1} people, including you.`);
+    if (max < Number(i.accepted_count)) return bad(res, `${i.accepted_count} ${Number(i.accepted_count) === 1 ? 'guest has' : 'guests have'} already joined, so the group can't be smaller than that.`);
+  }
+  const note = b.note === undefined ? i.note : (String(b.note || '').slice(0, 500) || null);
+  const radius = b.radius_mi == null || b.radius_mi === '' ? Number(i.radius_mi) : clampRadius(b.radius_mi);
+  if (radius == null) return bad(res, 'Invite radius must be a number of miles between 1 and 15.');
+  try {
+    await db.tx(async () => {
+      let shopId = i.shop_id;
+      if (b.shop) { const shop = await resolveShop(b, i.creator_id); shopId = shop.id; }
+      await db.run('UPDATE invites SET shop_id=?,role=?,topic=?,topic_label=?,starts_at=?,note=?,max_attendees=?,radius_mi=? WHERE id=?',
+        [shopId, role, topic, topicLabel, starts, note, max, radius, i.id]);
+    });
+  } catch (e) { if (!e.user) { console.error(e); return bad(res, 'Could not save the changes.', 500); } return bad(res, e.message); }
+  const after = await db.get(`${INVITE_SELECT} WHERE i.id=?`, [i.id]);
+  const changes = [];
+  if (new Date(after.starts_at).getTime() !== new Date(i.starts_at).getTime()) changes.push(`new time ${fmtWhen(after.starts_at)}`);
+  if (after.shop_id !== i.shop_id) changes.push(`new café ${after.shop_name}`);
+  if (after.topic_label !== i.topic_label || after.role !== i.role) changes.push(`topic ${after.topic_label}`);
+  if (Number(after.max_attendees) !== Number(i.max_attendees)) changes.push(`group size up to ${Number(after.max_attendees) + 1}`);
+  if ((after.note || '') !== (i.note || '')) changes.push('updated details');
+  if (Number(after.radius_mi) !== Number(i.radius_mi)) changes.push(`invite radius ${after.radius_mi} mi`);
+  if (changes.length) {
+    const people = await db.all(`SELECT user_id FROM invite_recipients WHERE invite_id=? AND status IN ('pending','accepted')`, [i.id]);
+    for (const p of people) await notify(p.user_id, 'update', `${after.creator_name} updated the ${after.topic_label} meetup: ${changes.join(', ')}`, i.id);
+  }
+  res.json({ ok: true, changed: changes, invite: after });
+});
+app.post('/api/invites/:id/cancel', auth, async (req, res) => {
+  const i = await hostInvite(req, res); if (!i) return;
+  await db.run('UPDATE invites SET cancelled_at=? WHERE id=?', [new Date().toISOString(), i.id]);
+  const people = await db.all(`SELECT user_id FROM invite_recipients WHERE invite_id=? AND status IN ('pending','accepted')`, [i.id]);
+  for (const p of people) await notify(p.user_id, 'cancel', `${i.creator_name} cancelled the ${i.topic_label} meetup at ${i.shop_name}`, i.id);
+  res.json({ ok: true, notified: people.length });
 });
 
 // ---------- Notifications ----------
