@@ -590,7 +590,7 @@ app.post('/api/posts/:id/report', auth, reportLimiter, async (req, res) => {
 // Uploaded wall photos that never became a post are removed after an hour.
 const sweepOrphans = () => db.run("DELETE FROM images WHERE kind='post' AND created_at < ? AND id NOT IN (SELECT image_id FROM posts)",
   [new Date(Date.now() - 3600e3).toISOString().replace('T', ' ').slice(0, 19)]).catch((e) => console.error('orphan sweep:', e.message));
-setInterval(sweepOrphans, 3600e3).unref();
+setInterval(sweepOrphans, 86400e3).unref();
 
 // ---------- Moderation ----------
 const logAction = (actor, action, targetType, targetId, reason) =>

@@ -10,7 +10,7 @@ class SqliteStore extends session.Store {
   }
   constructor(ttlMs = 864e5) {
     super(); this.ttlMs = ttlMs;
-    setInterval(() => db.run('DELETE FROM sessions WHERE expires < ?', [Date.now()]).catch(() => {}), 3600e3).unref();
+    setInterval(() => db.run('DELETE FROM sessions WHERE expires < ?', [Date.now()]).catch(() => {}), 86400e3).unref();
   }
   // Browser-session cookies carry no expiry, so the server row falls back to ttlMs (same lifetime as persistent logins).
   exp(s) { return s?.cookie?.expires ? new Date(s.cookie.expires).getTime() : Date.now() + this.ttlMs; }
@@ -25,7 +25,7 @@ async function createStore({ ttlMs } = {}) {
   if (!db.isPg) return SqliteStore.create(ttlMs);
   const PgStore = require('connect-pg-simple')(session);
   // Table name "session" is connect-pg-simple's default; createTableIfMissing builds it (and its expire index) on startup.
-  return new PgStore({ pool: db.pool(), tableName: 'session', createTableIfMissing: true, pruneSessionInterval: 3600,
+  return new PgStore({ pool: db.pool(), tableName: 'session', createTableIfMissing: true, pruneSessionInterval: 86400,
     ...(ttlMs ? { ttl: Math.round(ttlMs / 1000) } : {}) }); // ttl (seconds) applies to session cookies without an expiry
 }
 module.exports = { createStore, SqliteStore };
