@@ -168,7 +168,7 @@ async function enforceSignOutOnClose() {
 // ---------- Router ----------
 // Views a logged-out visitor may open. Logged-in members visiting any of them go to #/inbox.
 const PUBLIC_ROUTES = ['login', 'signup', 'peek', 'forgot'];
-const routes = { login: authView('login'), signup: authView('signup'), peek: peekView, forgot: forgotView, inbox, nearby, edit: editMeetup, wall, admin: adminView, new: newMeetup, meetups, profile, notifications, invite: inviteDetail, user: userView };
+const routes = { login: authView('login'), signup: authView('signup'), peek: peekView, forgot: forgotView, inbox, nearby, edit: editMeetup, wall, admin: adminView, new: newMeetup, meetups, profile, notifications, invite: (id) => inviteDetail(id), shared: (token) => inviteDetail(null, token), user: userView };
 // Logged-out landing that can be drawn before any API call: an explicit #/signup or #/login, or a first-time device on the
 // default route. Returns the view name to draw immediately, or null when we must check the session first.
 function instantAuthView(name) {
@@ -189,6 +189,17 @@ async function router() {
   // /admin is a real server path (only served to admins); every other view is a hash route on /.
   if (location.pathname === '/admin' && location.hash && location.hash !== '#/admin') return location.replace('/' + location.hash);
   const [, name = location.pathname === '/admin' ? 'admin' : 'inbox', arg] = location.hash.split('/');
+  const authShare = (name === 'signup' || name === 'login') && arg && /^[A-Za-z0-9_-]{22}$/.test(arg) ? arg : null;
+  if (authShare) { try { sessionStorage.setItem('cb_next', '#/shared/' + authShare); } catch {} }
+  // An installed app normally starts at /, so recover an invitation opened earlier on this device.
+  if (!startupChecked && isStandalone() && (!location.hash || location.hash === '#/' || location.hash === '/')) {
+    const pending = pendingSharedInvite();
+    if (pending) {
+      clearPendingSharedInvite();
+      history.replaceState(null, '', location.pathname + location.search + '#/shared/' + pending);
+      return router();
+    }
+  }
   // First paint: show the sign-up / log-in view right away (no waiting on a sleeping server), then check the session
   // in the background and switch to the member view if this browser is already signed in.
   const instant = !startupChecked && !me ? instantAuthView(name) : null;
@@ -199,7 +210,7 @@ async function router() {
     (async () => {
       if (await enforceSignOutOnClose()) return; // a session that must not outlive the tab was signed out; stay on this view
       if (!me && (isStandalone() || tabAlive())) await refreshMe();
-      if (me && PUBLIC_ROUTES.includes(location.hash.split('/')[1] || '')) { setBadge(me.unread); markReturning(); location.hash = '#/inbox'; }
+      if (me && PUBLIC_ROUTES.includes(location.hash.split('/')[1] || '')) { setBadge(me.unread); markReturning(); const dest = sharedAuthDestination(); location.hash = dest || '#/inbox'; }
     })().catch(() => {});
     return;
   }
@@ -213,6 +224,10 @@ async function router() {
     // Remember a deep link (e.g. #/invite/42) so we can return there after auth.
     if (location.hash && location.hash !== '#/' && location.hash !== '#/inbox') { try { sessionStorage.setItem('cb_next', location.hash); } catch {} }
     return (location.hash = '#/' + defaultAuthRoute());
+  }
+  if (me && PUBLIC_ROUTES.includes(name)) {
+    const dest = sharedAuthDestination();
+    if (dest) return (location.hash = dest);
   }
   if (me && PUBLIC_ROUTES.includes(name)) return (location.hash = '#/inbox');
   await paint(name, arg);
@@ -309,7 +324,7 @@ function authView(mode) {
         me = await api(isUp ? '/signup' : '/login', { method: 'POST', body }); markReturning(); markTabAlive();
         let next = null; try { next = sessionStorage.getItem('cb_next'); sessionStorage.removeItem('cb_next'); } catch {}
         // A pending deep link (e.g. an invite someone opened while logged out) wins after sign-up as well as log in.
-        const deep = next && /^#\/[a-z]+(\/[\w-]+)?$/.test(next) ? next : null;
+        const deep = sharedAuthDestination() || (next && /^#\/[a-z]+(\/[\w-]+)?$/.test(next) ? next : null);
         location.hash = deep || (isUp ? '#/profile' : '#/inbox');
         if (isUp) toast(deep ? 'Welcome! Add your location and topics in Profile to get matched.' : 'Welcome! Add your location and topics to get matched.');
       } catch (err) {
@@ -369,7 +384,7 @@ async function peekView() {
 }
 
 // ---------- Invite card ----------
-function inviteCard(i, { actions = true } = {}) {
+function inviteCard(i, { actions = true, share = false } = {}) {
   const st = i.my_status;
   return `<article class="card invite" data-id="${i.id}">
     ${avatar({ name: i.creator_name, photo_url: i.creator_photo })}
@@ -379,6 +394,7 @@ function inviteCard(i, { actions = true } = {}) {
       <div class="meta"><span>☕ ${esc(i.shop_name)}</span><span>🗓 ${fmtDate(i.starts_at)}</span>${i.distance_mi != null ? `<span>📍 ${i.distance_mi} mi from you</span>` : ''}${(st === 'host' || i.relation === 'host') && i.radius_mi ? `<span>🎯 Within ${i.radius_mi} mi</span>` : ''}<span title="Including the host">👥 ${Number(i.accepted_count) + 1} of ${Number(i.max_attendees) + 1} going (incl. host)</span></div>
       ${i.note ? `<div class="note">“${esc(i.note)}”</div>` : ''}
       ${i.going?.length ? `<div class="row small muted" style="margin-top:10px"><div class="avatars">${i.going.slice(0, 5).map((g) => avatar(g)).join('')}</div>${i.going.map((g) => esc(g.name.split(' ')[0])).join(', ')} going</div>` : ''}
+      ${share && i.relation === 'host' && shareButton(i) ? `<div style="margin-top:12px">${shareButton(i)}</div>` : ''}
     </div>
     ${actions && st === 'nearby' && !i.cancelled_at && new Date(i.starts_at) > Date.now() ? `<div class="actions row" style="flex-direction:column;align-items:stretch">
       <button class="btn caramel sm" data-join="${i.id}">Join</button></div>` : ''}
@@ -387,10 +403,10 @@ function inviteCard(i, { actions = true } = {}) {
       <button class="btn ghost sm" data-rsvp="declined" ${st === 'declined' ? 'disabled' : ''}>Decline</button></div>` : ''}
   </article>`;
 }
-function bindJoin(root, after) {
+function bindJoin(root, after, sharedToken = null) {
   root.querySelectorAll('[data-join]').forEach((b) => (b.onclick = async () => {
     b.disabled = true;
-    try { await api(`/meetups/${b.dataset.join}/join`, { method: 'POST' }); toast("You're in! ☕"); after(); }
+    try { await api(`/meetups/${b.dataset.join}/join`, { method: 'POST', ...(sharedToken ? { body: { share: sharedToken } } : {}) }); if (sharedToken) clearPendingSharedInvite(); toast("You're in! ☕"); after(); }
     catch (e) { b.disabled = false; toast(e.message); }
   }));
 }
@@ -418,11 +434,73 @@ async function inbox() {
   await render();
 }
 
-async function inviteDetail(id) {
-  const i = await api('/invites/' + id);
+// ---------- Share invite ----------
+function pendingSharedInvite() {
+  try {
+    const p = JSON.parse(localStorage.getItem('cb_shared_invite') || 'null');
+    if (p && /^[A-Za-z0-9_-]{22}$/.test(p.token) && Date.now() - p.at < 2 * 864e5) return p.token;
+  } catch {}
+  return null;
+}
+function clearPendingSharedInvite() { try { localStorage.removeItem('cb_shared_invite'); } catch {} }
+function sharedAuthDestination() {
+  const [, name, arg] = location.hash.split('/');
+  let dest = null;
+  if ((name === 'signup' || name === 'login') && arg && /^[A-Za-z0-9_-]{22}$/.test(arg)) dest = '#/shared/' + arg;
+  else {
+    try { const next = sessionStorage.getItem('cb_next'); if (next && /^#\/shared\/[A-Za-z0-9_-]{22}$/.test(next)) dest = next; } catch {}
+  }
+  if (dest) { try { sessionStorage.removeItem('cb_next'); } catch {} }
+  return dest;
+}
+function shareButton(i) {
+  if (!i.share_url || i.cancelled_at || !(new Date(i.starts_at) > Date.now())) return '';
+  return `<button type="button" class="btn ghost sm" data-share-invite="${esc(i.share_url)}" data-share-topic="${esc(i.topic_label)}">Share invite</button>`;
+}
+async function copyShareUrl(url) {
+  try {
+    if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(url); toast('Link copied'); return; }
+  } catch {}
+  const previous = document.activeElement;
+  const field = document.createElement('textarea');
+  field.value = url; field.setAttribute('readonly', ''); field.style.cssText = 'position:fixed;top:0;left:0;opacity:0';
+  document.body.appendChild(field); field.select();
+  let copied = false;
+  try { copied = document.execCommand('copy'); } catch {}
+  field.remove(); previous?.focus?.();
+  if (copied) toast('Link copied');
+  else prompt('Copy this invitation link:', url);
+}
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-share-invite]');
+  if (!b) return;
+  const url = b.dataset.shareInvite, topic = b.dataset.shareTopic || 'a coffee meetup';
+  if (typeof navigator.share === 'function') {
+    // Call directly from the click so mobile browsers retain the user gesture.
+    try {
+      Promise.resolve(navigator.share({ title: `CoffeeBuds: ${topic}`, text: `Join me for coffee on CoffeeBuds — ${topic}.`, url })).catch((err) => {
+        if (err?.name !== 'AbortError') copyShareUrl(url);
+      });
+    } catch { copyShareUrl(url); }
+  } else copyShareUrl(url);
+});
+
+async function inviteDetail(id, sharedToken = null) {
+  let i;
+  try { i = await api(sharedToken ? '/shared/' + encodeURIComponent(sharedToken) : '/invites/' + id); }
+  catch (e) { if (sharedToken && isStandalone()) clearPendingSharedInvite(); throw e; }
+  const reload = () => inviteDetail(id, sharedToken);
+  if (sharedToken) {
+    if (!isStandalone() && !i.cancelled_at && new Date(i.starts_at) > Date.now() && !['host', 'accepted'].includes(i.my_status)) {
+      try { localStorage.setItem('cb_shared_invite', JSON.stringify({ token: sharedToken, at: Date.now() })); } catch {}
+    } else clearPendingSharedInvite();
+  }
+  const full = Number(i.accepted_count) >= Number(i.max_attendees);
   const isHost = i.my_status === 'host', upcoming = new Date(i.starts_at) > Date.now();
   app.innerHTML = `<a href="${isHost ? '#/meetups' : '#/inbox'}" class="small">← Back</a><div class="stack" style="margin-top:12px">
     ${i.cancelled_at ? '<div class="warn">This meetup was cancelled by the host.</div>' : ''}${inviteCard(i)}
+    ${sharedToken && full && upcoming && !i.cancelled_at && !['host', 'accepted'].includes(i.my_status) ? '<div class="warn">This meetup is full. No spots are left.</div>' : ''}
+    ${shareButton(i) ? `<div class="card share-invite-card"><div><h3>Invite friends</h3><p class="small muted">Send this meetup to friends, even if they don't have CoffeeBuds yet.</p></div>${shareButton(i)}</div>` : ''}
     ${isHost && upcoming && !i.cancelled_at ? `<div class="card"><h3>Manage meetup</h3><p class="small muted">Change the time, café, topic, details or group size, or cancel. People you invited or who joined are notified in the app.</p>
       <div class="row" style="gap:8px"><a class="btn sm" href="#/edit/${i.id}">Edit meetup</a><button type="button" class="btn ghost sm" id="cancelMeetup">Cancel meetup</button></div></div>` : ''}
     <div class="card"><h3>Where</h3><p class="muted">☕ <b>${esc(i.shop_name)}</b>${i.shop_address ? ' · ' + esc(i.shop_address) : ''}</p><div class="map map-sm" id="dmap" role="img" aria-label="Map of ${esc(i.shop_name)}"></div>
@@ -440,7 +518,7 @@ async function inviteDetail(id) {
     if (!reason.trim()) return toast('Please describe what happened.');
     try { await api(`/users/${i.creator_id}/report`, { method: 'POST', body: { reason: reason.slice(0, 1000), invite_id: i.id } }); toast('Thanks — your report was sent.'); } catch (e) { toast(e.message); }
   });
-  bindRsvp(app, () => inviteDetail(id)); bindJoin(app, () => inviteDetail(id));
+  bindRsvp(app, reload); bindJoin(app, reload, sharedToken);
   $('#cancelMeetup')?.addEventListener('click', async () => {
     if (!confirm('Cancel this meetup? Everyone you invited or who joined will be notified.')) return;
     try { await api(`/invites/${i.id}/cancel`, { method: 'POST' }); toast('Meetup cancelled.'); location.hash = '#/meetups'; } catch (e) { toast(e.message); }
@@ -872,7 +950,7 @@ async function meetups() {
   const { upcoming, past } = await api('/meetups');
   app.innerHTML = `<div class="row between pagehead"><h1 style="margin:0">My meetups</h1><a class="btn caramel sm" href="#/new">+ New meetup</a></div>
     <div class="section-title"><h2>Upcoming</h2><span class="small muted">${upcoming.length}</span></div>
-    <div class="stack">${upcoming.length ? upcoming.map((i) => inviteCard(i, { actions: false })).join('') : empty('☕', 'Nothing on the calendar', 'Host a meetup or accept an invite to see it here.', '<a class="btn" href="#/new">Host a meetup</a>')}</div>
+    <div class="stack">${upcoming.length ? upcoming.map((i) => inviteCard(i, { actions: false, share: true })).join('') : empty('☕', 'Nothing on the calendar', 'Host a meetup or accept an invite to see it here.', '<a class="btn" href="#/new">Host a meetup</a>')}</div>
     <div class="section-title"><h2>Past</h2><span class="small muted">${past.length}</span></div>
     <div class="stack">${past.length ? past.map((i) => inviteCard(i, { actions: false })).join('') : '<p class="muted small">Your past meetups will appear here.</p>'}</div>`;
 }

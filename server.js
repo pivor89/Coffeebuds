@@ -12,6 +12,7 @@ const peek = require('./src/peek');
 const push = require('./src/push');
 const pages = require('./src/pages');
 const zipcodes = require('./src/zip');
+const share = require('./src/share');
 const { findRecipients, normalizeTopic, topicsMatch, haversineMiles, clampRadius, MATCH_RADIUS_MI } = require('./src/matching');
 
 const app = express();
@@ -72,7 +73,7 @@ function sessionKind(req) {
   // Page navigations (only /admin uses the session) can't carry headers: prefer the website cookie, else the app's.
   return !hasCookie(req, 'cb.sid') && hasCookie(req, 'cb.app') ? 'app' : 'web';
 }
-app.use((req, res, next) => { req.sessionKind = sessionKind(req); return (req.sessionKind === 'app' ? sessionApp : sessionWeb)(req, res, next); });
+app.use((req, res, next) => { if (req.path.startsWith('/m/')) return next(); req.sessionKind = sessionKind(req); return (req.sessionKind === 'app' ? sessionApp : sessionWeb)(req, res, next); });
 const sessionOpts = {
   secret: process.env.SESSION_SECRET || 'dev-secret-change-me', resave: false, saveUninitialized: false,
   proxy: true, name: 'cb.sid',
@@ -133,6 +134,25 @@ app.get(['/guidelines', '/community-guidelines'], (req, res) => res.redirect(301
 app.get(['/privacy-policy', '/privacy.html'], (req, res) => res.redirect(301, '/privacy'));
 app.use(stats.middleware);
 app.use(express.static(path.join(__dirname, 'public')));
+
+// Public shared invitations: one small query, independent of login or session cookies.
+app.get('/m/:token/manifest.webmanifest', (req, res) => {
+  if (!share.idFromToken(req.params.token)) return res.status(404).end();
+  const manifest = JSON.parse(require('fs').readFileSync(path.join(__dirname, 'public', 'manifest.webmanifest'), 'utf8'));
+  manifest.start_url = '/#/shared/' + req.params.token;
+  res.set({ 'Content-Type': 'application/manifest+json; charset=utf-8', 'Cache-Control': 'private, no-store' }).send(JSON.stringify(manifest));
+});
+app.get('/m/:token', async (req, res, next) => {
+  res.set({ 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow', 'Referrer-Policy': 'no-referrer' });
+  const id = share.idFromToken(req.params.token);
+  if (!id) return res.status(404).type('html').send(share.render(null, '', SITE, 404));
+  try {
+    const i = await db.get(share.PUBLIC_QUERY, [id]);
+    if (!i) return res.status(404).type('html').send(share.render(null, '', SITE, 404));
+    const status = share.active(i) ? 200 : 410;
+    res.status(status).type('html').send(share.render(i, req.params.token, SITE, status));
+  } catch (e) { next(e); }
+});
 
 const bad = (res, msg, code = 400) => res.status(code).json({ error: msg });
 const limiter = (windowMin, limit, msg) => rateLimit({ windowMs: windowMin * 60e3, limit, standardHeaders: 'draft-7', legacyHeaders: false,
@@ -495,16 +515,22 @@ app.get('/api/invites/inbox', auth, async (req, res) => {
   const mine = await db.all('SELECT invite_id,status,distance_mi FROM invite_recipients WHERE user_id=?', [req.session.userId]);
   res.json(await Promise.all(rows.map(async (i) => { const m = mine.find((x) => x.invite_id === i.id); return { ...i, my_status: m.status, distance_mi: m.distance_mi, going: await going(i.id, req.session.userId) }; })));
 });
-app.get('/api/invites/:id', auth, async (req, res) => {
-  const i = await db.get(`${INVITE_SELECT} WHERE i.id=?`, [req.params.id]);
-  const r = await db.get('SELECT status,distance_mi FROM invite_recipients WHERE invite_id=? AND user_id=?', [req.params.id, req.session.userId]);
-  if (!i || (i.creator_id !== req.session.userId && !r && !(await nearbyVisible(req.session.userId, i)))) return bad(res, 'Invite not found.', 404);
+app.get('/api/invites/:id', auth, (req, res) => sendInviteDetail(req, res, req.params.id));
+app.get('/api/shared/:token', auth, (req, res) => {
+  const id = share.idFromToken(req.params.token);
+  if (!id) return bad(res, 'Invite not found.', 404);
+  return sendInviteDetail(req, res, id, req.params.token);
+});
+async function sendInviteDetail(req, res, id, sharedToken = null) {
+  const i = await db.get(`${INVITE_SELECT} WHERE i.id=?`, [id]);
+  const r = await db.get('SELECT status,distance_mi FROM invite_recipients WHERE invite_id=? AND user_id=?', [id, req.session.userId]);
+  if (!i || (i.creator_id !== req.session.userId && !r && !(sharedToken && share.active(i)) && !(await nearbyVisible(req.session.userId, i)))) return bad(res, 'Invite not found.', 404);
   if (i.creator_id !== req.session.userId && (i.creator_suspended || (await blockedWith(req.session.userId)).has(i.creator_id))) return bad(res, 'Invite not found.', 404);
   const counts = await db.get(`SELECT COUNT(*) total, SUM(CASE WHEN status='declined' THEN 1 ELSE 0 END) declined, SUM(CASE WHEN status='pending' THEN 1 ELSE 0 END) pending FROM invite_recipients WHERE invite_id=?`, [i.id]);
   let dist = r?.distance_mi;
   if (!r && i.creator_id !== req.session.userId) { const u = await db.get('SELECT lat,lng FROM users WHERE id=?', [req.session.userId]); if (u?.lat != null) dist = Math.round(haversineMiles(u.lat, u.lng, i.shop_lat, i.shop_lng) * 10) / 10; }
-  res.json({ ...i, my_status: i.creator_id === req.session.userId ? 'host' : (r?.status || 'nearby'), distance_mi: dist ?? null, going: await going(i.id, req.session.userId), counts });
-});
+  res.json({ ...share.withShare(i, SITE), my_status: i.creator_id === req.session.userId ? 'host' : (r?.status || 'nearby'), distance_mi: dist ?? null, going: await going(i.id, req.session.userId), counts, ...(sharedToken ? { via_share: true } : {}) });
+}
 app.post('/api/invites/:id/rsvp', auth, async (req, res) => {
   const status = req.body?.status;
   if (!['accepted', 'declined'].includes(status)) return bad(res, 'Status must be accepted or declined.');
@@ -527,9 +553,10 @@ app.get('/api/meetups', auth, async (req, res) => {
   const created = (await db.all(`${INVITE_SELECT} WHERE i.creator_id=?`, [me])).map((i) => ({ ...i, relation: 'host' }));
   const accepted = (await db.all(`${INVITE_SELECT} JOIN invite_recipients r ON r.invite_id=i.id WHERE r.user_id=? AND r.status='accepted'`, [me])).map((i) => ({ ...i, relation: 'attending' }));
   const now = Date.now(), all = await Promise.all([...created, ...accepted].map(async (i) => ({ ...i, going: await going(i.id, req.session.userId) })));
+  const list = all.map((i) => share.withShare(i, SITE));
   res.json({
-    upcoming: all.filter((i) => new Date(i.starts_at) >= now).sort((a, b) => a.starts_at.localeCompare(b.starts_at)),
-    past: all.filter((i) => new Date(i.starts_at) < now).sort((a, b) => b.starts_at.localeCompare(a.starts_at)),
+    upcoming: list.filter((i) => new Date(i.starts_at) >= now).sort((a, b) => a.starts_at.localeCompare(b.starts_at)),
+    past: list.filter((i) => new Date(i.starts_at) < now).sort((a, b) => b.starts_at.localeCompare(a.starts_at)),
   });
 });
 
@@ -586,7 +613,11 @@ app.post('/api/meetups/:id/join', auth, async (req, res) => {
   const i = await db.get(`${INVITE_SELECT} WHERE i.id=?`, [req.params.id]);
   if (!i || i.creator_id === me) return bad(res, 'Meetup not found.', 404);
   const r = await db.get('SELECT status FROM invite_recipients WHERE invite_id=? AND user_id=?', [i.id, me]);
-  if (!r && !(await nearbyVisible(me, i))) return bad(res, 'Meetup not found.', 404);
+  const sharedToken = req.body?.share;
+  const shared = sharedToken != null && share.idFromToken(sharedToken) === Number(i.id);
+  if (sharedToken != null && !shared) return bad(res, 'Meetup not found.', 404);
+  // A valid shared invitation allows friends to join regardless of distance or topic. Safety and capacity checks still apply.
+  if (!r && !shared && !(await nearbyVisible(me, i))) return bad(res, 'Meetup not found.', 404);
   if (i.creator_suspended || (await blockedWith(me)).has(i.creator_id)) return bad(res, 'Meetup not found.', 404);
   if (i.cancelled_at) return bad(res, 'This meetup was cancelled by the host.', 409);
   if (new Date(i.starts_at) < Date.now()) return bad(res, 'This meetup has already happened.');

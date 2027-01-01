@@ -1,5 +1,5 @@
 /* CoffeeBuds service worker. Bump VERSION to invalidate old caches. */
-const VERSION = 'v1.4.9';
+const VERSION = 'v1.5.0';
 const CACHE = 'coffeebuds-' + VERSION;
 const SHELL = ['/', '/index.html', '/style.css', '/app.js', '/pwa.js', '/theme.js', '/offline.html', '/offline.js', '/manifest.webmanifest',
   '/icons/icon-192.png', '/icons/icon-512.png', '/icons/apple-touch-icon.png', '/icons/favicon-32.png', '/icons/mark-64.png'];
@@ -22,6 +22,11 @@ self.addEventListener('fetch', (e) => {
     return;
   }
   if (req.mode === 'navigate') {
+    // Shared invitations are separate server-rendered pages; don't replace the cached app with one.
+    if (url.origin === location.origin && url.pathname.startsWith('/m/')) {
+      e.respondWith(fetch(req).catch(() => caches.match('/offline.html')));
+      return;
+    }
     // Network-first for pages so deploys show up immediately; cached shell, then offline page as fallback.
     e.respondWith(fetch(req).then((res) => { if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put('/', copy)); } return res; })
       .catch(() => caches.match('/').then((r) => r || caches.match('/offline.html'))));

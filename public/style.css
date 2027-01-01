@@ -457,3 +457,34 @@ input.range:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 5px rgba(156,12
   .when-day{height:40px;font-size:14px}
 }
 @media(min-width:761px){.when-field.is-open .when-toggle{max-width:560px}}
+
+/* Share invitations */
+.share-invite-card{display:flex;align-items:center;justify-content:space-between;gap:16px}
+.share-invite-card h3{margin-bottom:6px}
+.share-invite-card p{margin:0}
+.share-invite-card .btn{flex:none}
+.share-page{display:flex;flex-direction:column;min-height:100vh;min-height:100dvh}
+.share-top{padding:calc(16px + env(safe-area-inset-top)) clamp(20px,4vw,48px) 16px;border-bottom:1px solid var(--line)}
+.share-main{flex:1;width:100%;max-width:620px;margin:0 auto;padding:40px 20px 24px}
+.share-landing-card{padding:32px}
+.share-landing-card h1{font-size:clamp(38px,8vw,52px);margin:12px 0;overflow-wrap:anywhere}
+.share-host{font-size:17px;color:var(--ink2);overflow-wrap:anywhere}
+.share-host strong{color:var(--ink);font-weight:600}
+.share-details{margin:24px 0;border-top:1px solid var(--line)}
+.share-details>div{padding:15px 0;border-bottom:1px solid var(--line)}
+.share-details dt{font:500 11px/1.4 var(--sans);letter-spacing:.14em;text-transform:uppercase;color:var(--brass2);margin-bottom:5px}
+.share-details dd{margin:0;color:var(--ink);overflow-wrap:anywhere}
+.share-details dd strong{font-weight:500}
+.share-address{display:block;color:var(--ink2);font-size:14px;margin-top:2px}
+.share-landing-actions{display:grid;gap:10px;margin-top:22px}
+.share-install{display:flex;align-items:flex-start;gap:14px;padding:20px;margin-top:16px;background:var(--sand);border:1px solid var(--line);border-radius:var(--r)}
+.share-install[hidden],.share-page [hidden]{display:none}
+.share-install img{flex:none;border-radius:10px}
+.share-install h2{font-size:24px;margin-bottom:6px}
+.share-install p{margin-bottom:12px}
+@media(max-width:480px){
+ .share-main{padding:22px 16px 12px}
+ .share-landing-card{padding:22px 18px}
+ .share-invite-card{flex-direction:column;align-items:stretch;gap:14px}
+ .share-install{padding:16px;gap:12px}
+}
