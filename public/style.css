@@ -488,3 +488,5 @@ input.range:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 5px rgba(156,12
  .share-invite-card{flex-direction:column;align-items:stretch;gap:14px}
  .share-install{padding:16px;gap:12px}
 }
+
+.shop-link{color:inherit;text-decoration:underline;text-decoration-color:var(--brass);text-underline-offset:3px;-webkit-user-select:none;user-select:none}

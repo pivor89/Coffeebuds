@@ -132,5 +132,5 @@ test('client: #/peek is public, linked from sign-up, members redirect home; SW k
   assert.match(app, /Popular things to learn over coffee/); assert.match(app, /not posts from members/);
   assert.match(app, /We match people within up to 15 miles/);
   assert.match(sw, /url\.pathname\.startsWith\('\/api'\)\) \{\s*\/\/ Network only/);
-  assert.match(sw, /const VERSION = 'v1\.5\.0'/);
+  assert.match(sw, /const VERSION = 'v1\.5\.1'/);
 });
