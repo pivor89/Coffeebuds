@@ -755,7 +755,7 @@ async function newMeetup() {
      <div class="chips">${me.topics.map((t) => `<span class="chip suggest" data-topic="${esc(t.label)}" data-role="${t.role}">${esc(t.label)}</span>`).join('')}</div>
      <p class="small muted" id="hint" style="margin-top:10px"></p></div>
    <div class="card"><h3>2 · Choose the coffee shop</h3>
-     <p class="small muted" style="margin:-2px 0 12px">Search a café by name or address, tap a café on the map, or tap anywhere to drop a pin. Drag the pin to fine-tune.</p>
+     <p class="small muted" style="margin:-2px 0 12px">Search a café by name or address, or tap a café on the map. No café listed? Tap the map to drop a pin. Once it's placed, drag the pin to move it.</p>
      <div class="cafe-search" role="search"><input id="cq" type="search" enterkeyhint="search" autocomplete="off" maxlength="120" placeholder="Café name or address" aria-label="Search cafés by name or address"><button class="btn sm" type="button" id="cgo">Search</button></div>
      <div class="map map-pick" id="map"></div>
      <div class="row map-tools"><button type="button" class="btn ghost sm" id="near">Cafés in this area</button><button type="button" class="btn ghost sm" id="home">Back to my area</button><span class="small muted" id="nearMsg" aria-live="polite"></span></div>
@@ -823,7 +823,8 @@ async function newMeetup() {
   if (window.L) {
     map = L.map('map', { scrollWheelZoom: false }).setView([me.lat, me.lng], 13); tiles(map);
     layer = L.layerGroup().addTo(map);
-    map.on('click', (e) => dropPin(e.latlng.lat, e.latlng.lng));
+    // Tapping the map only drops a pin when nothing is chosen yet; after that the pin stays put (drag it, or pick another café) so panning/tapping around doesn't move it.
+    map.on('click', (e) => { if (!shop) dropPin(e.latlng.lat, e.latlng.lng); });
   } else $('#map').outerHTML = '<div class="warn">Map unavailable offline — search for a café to pick it from the list.</div>';
   const nearby = async (lat = me.lat, lng = me.lng) => {
     msg('Finding cafés…');
