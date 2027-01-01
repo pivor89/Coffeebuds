@@ -76,7 +76,7 @@ async function teardownPush() {
 }
 // Permanent "Install app" control (uses window.cbInstall from pwa.js). variant: 'button' (profile) or 'link' (landing).
 function installControl(variant) {
-  if (isNativeApp()) return ''; // already the app
+  if (isNativeApp() || isStandalone()) return ''; // already the app
   const cls = variant === 'link' ? 'install-link' : 'btn ghost sm install-btn';
   return `<span class="install-slot" data-variant="${variant}"><button type="button" class="${cls}" data-install>📲 Install app</button></span>`;
 }
@@ -129,7 +129,7 @@ function isNativeApp() {
   try { return !!window.Capacitor?.isNativePlatform?.() || /CoffeeBudsApp\//.test(navigator.userAgent || ''); } catch { return false; }
 }
 function isStandalone() {
-  try { return isNativeApp() || window.matchMedia('(display-mode: standalone)').matches || window.matchMedia('(display-mode: fullscreen)').matches || navigator.standalone === true; }
+  try { return isNativeApp() || window.matchMedia('(display-mode: standalone)').matches || window.matchMedia('(display-mode: fullscreen)').matches || window.matchMedia('(display-mode: minimal-ui)').matches || navigator.standalone === true; }
   catch { return false; }
 }
 function markTabAlive() { try { sessionStorage.setItem(ALIVE_KEY, '1'); } catch {} }
@@ -337,7 +337,7 @@ async function peekView() {
   const reqCard = (i) => `<article class="card peek-item">
       <div class="row" style="gap:8px">${roleBadge(i.role)}<span class="small muted">${i.spots_left ? plural(i.spots_left, 'spot', 'spots') + ' left' : ''}</span></div>
       <h3>${esc(i.topic)}</h3>
-      <div class="small muted">${i.host ? `${esc(i.host)} ${i.role === 'learn' ? 'wants to learn this' : 'can teach this'}` : (i.role === 'learn' ? 'A member wants to learn this' : 'A member can teach this')}</div>
+      <div class="small muted">${i.host ? `${esc(i.host)} ${i.role === 'learn' ? 'wants to learn this' : 'can share this'}` : (i.role === 'learn' ? 'A member wants to learn this' : 'A member can share this')}</div>
       <div class="meta"><span>☕ A local café</span><span>🗓 ${esc(peekWhen(i.starts_at))}</span><span>📍 Within ${esc(miles(i.within_mi))}</span></div>
       <div class="peek-cta">${JOIN()}</div></article>`;
   const topicCard = (t) => `<div class="peek-topic"><div><b>${esc(t.label)}</b><span class="small muted">${[t.learners ? `${t.learners} learning` : '', t.teachers ? `${t.teachers} teaching` : ''].filter(Boolean).join(' · ')}</span></div>
@@ -375,7 +375,7 @@ function inviteCard(i, { actions = true } = {}) {
     ${avatar({ name: i.creator_name, photo_url: i.creator_photo })}
     <div><div class="row" style="gap:8px">${roleBadge(i.role)}${st && st !== 'host' && st !== 'nearby' ? `<span class="pill status-${st}">${st}</span>` : ''}${i.cancelled_at ? '<span class="pill status-declined">Cancelled</span>' : ''}${i.topic_match ? '<span class="pill teach">Matches your topics</span>' : ''}${i.relation ? `<span class="pill status-pending">${i.relation === 'host' ? 'Hosting' : 'Attending'}</span>` : ''}</div>
       <h3 style="margin:8px 0 0"><a href="#/invite/${i.id}" style="color:inherit;text-decoration:none">${esc(i.topic_label)}</a></h3>
-      <div class="small muted">${i.creator_id && i.creator_id !== me?.id ? `<a href="#/user/${i.creator_id}">${esc(i.creator_name)}</a>` : esc(i.creator_name)} ${i.role === 'learn' ? 'wants to learn this' : 'can teach this'}</div>
+      <div class="small muted">${i.creator_id && i.creator_id !== me?.id ? `<a href="#/user/${i.creator_id}">${esc(i.creator_name)}</a>` : esc(i.creator_name)} ${i.role === 'learn' ? 'wants to learn this' : 'can share this'}</div>
       <div class="meta"><span>☕ ${esc(i.shop_name)}</span><span>🗓 ${fmtDate(i.starts_at)}</span>${i.distance_mi != null ? `<span>📍 ${i.distance_mi} mi from you</span>` : ''}${(st === 'host' || i.relation === 'host') && i.radius_mi ? `<span>🎯 Within ${i.radius_mi} mi</span>` : ''}<span title="Including the host">👥 ${Number(i.accepted_count) + 1} of ${Number(i.max_attendees) + 1} going (incl. host)</span></div>
       ${i.note ? `<div class="note">“${esc(i.note)}”</div>` : ''}
       ${i.going?.length ? `<div class="row small muted" style="margin-top:10px"><div class="avatars">${i.going.slice(0, 5).map((g) => avatar(g)).join('')}</div>${i.going.map((g) => esc(g.name.split(' ')[0])).join(', ')} going</div>` : ''}
@@ -470,7 +470,7 @@ async function newMeetup() {
   <form id="f" class="stack" novalidate style="margin-top:20px"><div id="err"></div>
    ${me.needs_zip ? '<div class="warn">Add your ZIP code in <a href="#/profile">your profile</a> so invites from other hosts can find you too.</div>' : ''}
    <div class="card"><h3>1 · What kind of meetup?</h3>
-     <div class="seg" id="roleSeg"><button type="button" data-v="learn" class="on">📖 I want to learn</button><button type="button" data-v="teach">🎓 I can teach</button></div>
+     <div class="seg" id="roleSeg"><button type="button" data-v="learn" class="on">📖 I want to learn</button><button type="button" data-v="teach">🎓 I can share</button></div>
      <div class="field" style="margin-top:16px"><label for="topic">Topic</label><input id="topic" list="topicList" placeholder="e.g. AI, baking cookies, nursing careers" maxlength="60">
      <datalist id="topicList">${[...new Set([...me.topics.map((t) => t.label), ...popular.map((p) => p.label)])].map((t) => `<option value="${esc(t)}">`).join('')}</datalist></div>
      <div class="chips">${me.topics.map((t) => `<span class="chip suggest" data-topic="${esc(t.label)}" data-role="${t.role}">${esc(t.label)}</span>`).join('')}</div>
@@ -492,7 +492,7 @@ async function newMeetup() {
      <button class="btn caramel" type="submit">Send invites</button></div>${SAFETY}</form>`;
   const radius = bindRange('radius', (v) => { $('#radiusHead').textContent = miles(v); circle?.setRadius(v * MI_M);
     $('#radiusHint').textContent = `Only people whose ZIP code area is within ${miles(v)} of the café (and who allow that distance) will be invited.`; });
-  const hint = () => ($('#hint').textContent = role === 'learn' ? 'Invites go to nearby people who can teach this topic.' : 'Invites go to nearby people who want to learn this topic.');
+  const hint = () => ($('#hint').textContent = role === 'learn' ? 'Invites go to nearby people who can share this topic.' : 'Invites go to nearby people who want to learn this topic.');
   hint();
   $('#roleSeg').querySelectorAll('button').forEach((b) => (b.onclick = () => { role = b.dataset.v; $('#roleSeg').querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b)); hint(); }));
   app.querySelectorAll('[data-topic]').forEach((c) => (c.onclick = () => { $('#topic').value = c.dataset.topic; $(`#roleSeg [data-v="${c.dataset.role}"]`).click(); }));
@@ -677,7 +677,7 @@ async function meetups() {
 // ---------- Profile ----------
 async function profile() {
   let topics = me.topics.map((t) => ({ label: t.label, role: t.role }));
-  app.innerHTML = `<div class="pagehead"><h1>Your profile</h1><p style="margin:4px 0 0">Tell neighbors what you want to learn and what you can teach.</p></div>
+  app.innerHTML = `<div class="pagehead"><h1>Your profile</h1><p style="margin:4px 0 0">Tell neighbors what you want to learn and what you can share.</p></div>
   <div class="grid two" style="margin-top:16px;align-items:start">
    <form class="card" id="pf" novalidate><div id="perr"></div>
      <div class="row" style="margin-bottom:16px"><label class="avatar-upload" title="Change photo">${avatar(me, 'lg')}<span class="cam" aria-hidden="true">📷</span>
@@ -695,7 +695,7 @@ async function profile() {
      ${isNativeApp() ? '' : `<div class="install-card"><div><b>CoffeeBuds on your phone</b><div class="small muted">Add it to your home screen for one-tap coffee plans.</div></div>${installControl('button')}</div>`}</form>
    <div class="card"><h3>Your topics</h3><p class="small muted">Free text is fine — we match similar topics too, like “AI” and “AI tools”.</p>
      <form id="tf" class="row" style="flex-wrap:nowrap;margin:12px 0"><input id="tnew" placeholder="e.g. Sourdough baking" maxlength="60">
-       <select id="trole" style="width:auto"><option value="learn">Want to learn</option><option value="teach">Can teach</option></select><button class="btn sm">Add</button></form>
+       <select id="trole" style="width:auto"><option value="learn">Want to learn</option><option value="teach">Can share</option></select><button class="btn sm">Add</button></form>
      <div id="tlist"></div><p class="small muted" style="margin:14px 0 0">Topics save automatically when you add or remove one. <span id="tsaveMsg" aria-live="polite"></span></p></div>
    <div class="card"><h3>Blocked people</h3><div id="blist" class="small muted">Loading…</div>
      <p class="small muted" style="margin-top:10px">We never ask for your address. Only your ZIP code's general area is used for matching, and other members only see rounded distances.</p></div>
@@ -755,7 +755,7 @@ async function profile() {
   const drawTopics = () => {
     const sec = (r, title) => { const l = topics.filter((t) => t.role === r);
       return `<p class="small" style="font-weight:600;margin:12px 0 6px">${title}</p><div class="chips">${l.length ? l.map((t) => `<span class="chip ${r}">${esc(t.label)}<button type="button" data-del="${topics.indexOf(t)}" aria-label="Remove">×</button></span>`).join('') : '<span class="small muted">None yet</span>'}</div>`; };
-    $('#tlist').innerHTML = sec('learn', '📖 Want to learn') + sec('teach', '🎓 Can teach / have experience');
+    $('#tlist').innerHTML = sec('learn', '📖 Want to learn') + sec('teach', '🎓 Can share / have experience');
     app.querySelectorAll('[data-del]').forEach((b) => (b.onclick = () => { topics.splice(+b.dataset.del, 1); drawTopics(); saveTopics(); }));
   };
   drawTopics();
@@ -847,7 +847,7 @@ async function userView(id) {
     : `${back}<div class="stack" style="margin-top:12px"><div class="card member">
       <div class="row" style="gap:16px">${avatar(u, 'lg')}<div><h1 style="margin:0">${esc(u.name)}</h1>${u.member_since ? `<div class="small muted">Member since ${esc(new Date(u.member_since + '-01T12:00:00Z').toLocaleDateString([], { month: 'long', year: 'numeric' }))}</div>` : ''}</div></div>
       ${u.topics.length ? `<p class="small" style="font-weight:600;margin:16px 0 6px">📖 Wants to learn</p><div class="chips">${tl('learn').map((t) => `<span class="chip learn">${esc(t.label)}</span>`).join('') || '<span class="small muted">None yet</span>'}</div>
-      <p class="small" style="font-weight:600;margin:12px 0 6px">🎓 Can teach</p><div class="chips">${tl('teach').map((t) => `<span class="chip teach">${esc(t.label)}</span>`).join('') || '<span class="small muted">None yet</span>'}</div>` : ''}</div>
+      <p class="small" style="font-weight:600;margin:12px 0 6px">🎓 Can share</p><div class="chips">${tl('teach').map((t) => `<span class="chip teach">${esc(t.label)}</span>`).join('') || '<span class="small muted">None yet</span>'}</div>` : ''}</div>
     ${u.posts.length ? `<div class="section-title"><h2>Photos</h2><span class="small muted">${u.posts.length}</span></div><div class="member-photos">${u.posts.map((p) => `<figure><img src="${esc(p.image_url)}" alt="${esc(p.caption || 'Coffee meetup photo')}" loading="lazy"><button class="linkbtn" data-reportpost="${p.id}">Report photo</button></figure>`).join('')}</div>` : ''}
     <div class="card"><h3>Safety</h3><p class="small muted">Blocking hides you from each other and stops them from inviting you. Reports go to the CoffeeBuds team and are reviewed within 24 hours.</p>
       <div class="row" style="gap:8px"><button class="btn ghost sm" id="block">Block ${esc(u.name.split(' ')[0])}</button><button class="btn ghost sm" id="report">Report ${esc(u.name.split(' ')[0])}</button></div></div></div>`;

@@ -442,7 +442,7 @@ async function resolveShop(body, creator) {
 app.post('/api/invites', auth, inviteLimiter, async (req, res) => {
   const b = req.body || {}, me = req.session.userId;
   const topicLabel = String(b.topic || '').trim().slice(0, 60), topic = normalizeTopic(topicLabel);
-  if (!['learn', 'teach'].includes(b.role)) return bad(res, 'Choose "I want to learn" or "I can teach".');
+  if (!['learn', 'teach'].includes(b.role)) return bad(res, 'Choose "I want to learn" or "I can share".');
   if (!topic) return bad(res, 'Pick or type a topic.');
   const when = new Date(String(b.starts_at || '').slice(0, 40));
   if (isNaN(when)) return bad(res, 'Choose a valid date and time.');
@@ -467,7 +467,7 @@ app.post('/api/invites', auth, inviteLimiter, async (req, res) => {
       const creator = await db.get('SELECT name FROM users WHERE id=?', [me]);
       for (const r of recips) {
         await db.run('INSERT INTO invite_recipients(invite_id,user_id,distance_mi) VALUES (?,?,?)', [id, r.userId, r.distance]);
-        await notify(r.userId, 'invite', `${creator.name} ${b.role === 'learn' ? 'wants to learn' : 'can teach'} ${topicLabel} at ${shop.name}`, id);
+        await notify(r.userId, 'invite', `${creator.name} ${b.role === 'learn' ? 'wants to learn' : 'can share'} ${topicLabel} at ${shop.name}`, id);
       }
       return { id, recipients: recips.length, radius_mi: radius };
     });
@@ -612,7 +612,7 @@ async function deliverExistingMeetups(me) {
     for (const i of list) {
       if (!i.topic_match || i.my_status || i.full) continue;
       await db.run('INSERT INTO invite_recipients(invite_id,user_id,distance_mi) VALUES (?,?,?) ON CONFLICT DO NOTHING', [i.id, me, i.distance_mi]);
-      await notify(me, 'invite', `${i.creator_name} ${i.role === 'learn' ? 'wants to learn' : 'can teach'} ${i.topic_label} at ${i.shop_name}`, i.id);
+      await notify(me, 'invite', `${i.creator_name} ${i.role === 'learn' ? 'wants to learn' : 'can share'} ${i.topic_label} at ${i.shop_name}`, i.id);
       n++;
     }
     return n;
@@ -634,7 +634,7 @@ app.put('/api/invites/:id', auth, async (req, res) => {
   const topicLabel = b.topic == null ? i.topic_label : String(b.topic).trim().slice(0, 60), topic = normalizeTopic(topicLabel);
   if (!topic) return bad(res, 'Pick or type a topic.');
   const role = b.role == null ? i.role : b.role;
-  if (!['learn', 'teach'].includes(role)) return bad(res, 'Choose "I want to learn" or "I can teach".');
+  if (!['learn', 'teach'].includes(role)) return bad(res, 'Choose "I want to learn" or "I can share".');
   let starts = i.starts_at;
   if (b.starts_at != null && b.starts_at !== '') {
     const when = new Date(String(b.starts_at).slice(0, 40));
