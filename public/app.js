@@ -271,7 +271,7 @@ function authView(mode) {
         <h1>Swap skills with locals<br><em>over coffee.</em></h1>
         <p class="hero-sub">Meet people nearby at a public café to learn something new or teach what you know: AI tools, career advice, languages, design. Ask to learn, offer to teach, and we'll invite the right people within up to 15 miles.</p>
         <figure class="hero-photo"><img src="/images/paris/login.webp" alt="Three people talking over coffee at an outdoor café table" width="1400" height="934" fetchpriority="high" decoding="async"></figure>
-        <ul class="feats"><li>Learn</li><li>Teach</li><li>Always in a public café</li></ul></div>
+        <ul class="feats"><li>Learn</li><li>Share</li><li>Always in a public café</li></ul></div>
         <p class="foot small">made with espresso ☕</p></section>
       <section class="panel"><div class="panel-inner"><form class="card" id="f" novalidate>
         <h2>${isUp ? 'Create your free account' : 'Welcome back'}</h2>
@@ -424,10 +424,10 @@ async function inbox() {
   const render = async () => {
     const list = await api('/invites/inbox' + (filter ? '?role=' + filter : ''));
     app.innerHTML = `<div class="row between pagehead"><div><h1>Your invites</h1><p class="muted" style="margin-top:-6px">Coffee meetups that match your topics nearby.</p></div>
-      <div class="row" style="gap:8px"><a class="btn ghost sm" href="#/nearby">Nearby meetups</a><div class="seg" id="seg">${[['', 'All'], ['learn', 'Learn'], ['teach', 'Teach']].map(([v, l]) => `<button data-v="${v}" class="${filter === v ? 'on' : ''}">${l}</button>`).join('')}</div></div></div>
+      <div class="row" style="gap:8px"><a class="btn ghost sm" href="#/nearby">Nearby meetups</a><div class="seg" id="seg">${[['', 'All'], ['learn', 'Learn'], ['teach', 'Share']].map(([v, l]) => `<button data-v="${v}" class="${filter === v ? 'on' : ''}">${l}</button>`).join('')}</div></div></div>
       <div class="stack" style="margin-top:20px">${list.length ? list.map((i) => inviteCard(i)).join('') :
-        empty('🫖', 'No invites yet', !me.lat ? 'Add your ZIP code and topics so neighbors can find you.' : 'When someone nearby wants to learn what you teach (or teach what you want to learn), it shows up here. You can also browse meetups near you.',
-          `<div class="row" style="gap:8px;justify-content:center">${!me.lat || !me.topics.length ? '<a class="btn" href="#/profile">Complete your profile</a>' : '<a class="btn" href="#/new">Start a meetup</a>'}<a class="btn ghost" href="#/nearby">Browse nearby meetups</a></div>`)}</div>`;
+        empty('🫖', 'No invites yet', !me.lat ? 'Add your ZIP code and topics so neighbors can find you.' : (!me.topics.length ? 'Add a few topics you want to learn or can share, and matching meetups nearby will show up here. You can also browse meetups near you.' : 'When someone nearby wants to learn what you can share (or can share what you want to learn), it shows up here. You can also browse meetups near you.'),
+          `<div class="row" style="gap:8px;justify-content:center">${!me.lat ? '<a class="btn" href="#/profile">Complete your profile</a>' : !me.topics.length ? '<a class="btn" href="#/profile">Add your topics</a>' : '<a class="btn" href="#/new">Start a meetup</a>'}<a class="btn ghost" href="#/nearby">Browse nearby meetups</a></div>`)}</div>`;
     $('#seg').querySelectorAll('button').forEach((b) => (b.onclick = () => { filter = b.dataset.v; render(); }));
     bindRsvp(app, render);
   };

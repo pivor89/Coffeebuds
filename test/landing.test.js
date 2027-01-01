@@ -77,5 +77,5 @@ test('sign-up: busy guard, safe error render, pending invite kept, instant first
 });
 
 test('service worker version bumped', () => {
-  assert.match(read('public/sw.js'), /const VERSION = 'v1\.5\.1'/);
+  assert.match(read('public/sw.js'), /const VERSION = 'v1\.5\.2'/);
 });
