@@ -457,6 +457,207 @@ const cafeIcon = () => L.divIcon({ className: 'cafe-pin', html: '<span><i>☕</i
 const radiusCircle = (ll, mi) => L.circle(ll, { radius: mi * MI_M, color: '#9C7A46', weight: 1.5, dashArray: '4 5', fillColor: '#9C7A46', fillOpacity: .07, interactive: false });
 const mapsLink = (name, address, lat, lng) => 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(address ? `${name}, ${address}` : `${lat},${lng}`);
 
+// ---------- Meetup date and time picker ----------
+// Stores the same local YYYY-MM-DDTHH:mm value as the former native input.
+function whenField(local) {
+  return `<div class="field when-field" id="when-field"><label id="when-label" for="when-toggle">Date &amp; time</label>
+    <input id="when" type="hidden" value="${esc(local)}">
+    <button type="button" class="when-toggle" id="when-toggle" aria-expanded="false" aria-controls="when-picker" aria-labelledby="when-label when-value"><span id="when-value"></span>
+      <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 11h18"/></svg></button>
+    <div class="when-picker" id="when-picker" role="group" aria-label="Choose meetup date and time" hidden></div></div>`;
+}
+
+function bindWhen() {
+  const input = $('#when'), field = $('#when-field'), toggle = $('#when-toggle'), panel = $('#when-picker');
+  const pad = (n) => String(n).padStart(2, '0');
+  const key = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const parse = (s) => { const [y, m, d] = s.slice(0, 10).split('-').map(Number); return new Date(y, m - 1, d, 12); };
+  const addDays = (s, n) => { const d = parse(s); d.setDate(d.getDate() + n); return key(d); };
+  const addMonths = (s, n) => {
+    const d = parse(s), day = d.getDate();
+    d.setDate(1); d.setMonth(d.getMonth() + n);
+    d.setDate(Math.min(day, new Date(d.getFullYear(), d.getMonth() + 1, 0, 12).getDate()));
+    return key(d);
+  };
+  const limits = () => ({ min: key(new Date()), max: key(new Date(Date.now() + 366 * 864e5)) });
+  const clamp = (s) => { const { min, max } = limits(); return s < min ? min : s > max ? max : s; };
+  const weekdays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  let day = '', hour = 9, minute = 0, original = '', view = '', focused = '';
+  const savedMinute = Number((input.value || '').slice(14, 16)) || 0;
+  const minutes = [...new Set([0, 15, 30, 45, savedMinute])].sort((a, b) => a - b);
+
+  const value = () => day ? `${day}T${pad(hour)}:${pad(minute)}` : '';
+  const format = (v) => {
+    if (!v) return 'Choose a date and time';
+    const h = Number(v.slice(11, 13));
+    const date = parse(v).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+    return `${date} · ${h % 12 || 12}:${v.slice(14, 16)} ${h < 12 ? 'AM' : 'PM'}`;
+  };
+  const problem = () => {
+    const v = value();
+    if (!v) return '';
+    const d = new Date(v);
+    if (key(d) !== day || d.getHours() !== hour || d.getMinutes() !== minute) return 'This time does not exist because the clocks change. Please choose another time.';
+    if (d < new Date()) return 'This time has already passed. Please choose a later time.';
+    if (d > new Date(Date.now() + 366 * 864e5)) return 'Please choose a time within the next year.';
+    return '';
+  };
+  const summary = () => { $('#when-value').textContent = format(input.value); };
+  summary();
+
+  panel.innerHTML = `<div class="when-head">
+      <button type="button" class="when-nav" id="when-prev" aria-label="Previous month"><span aria-hidden="true">‹</span></button>
+      <div class="when-month" id="when-month" aria-live="polite" aria-atomic="true"></div>
+      <button type="button" class="when-nav" id="when-next" aria-label="Next month"><span aria-hidden="true">›</span></button>
+    </div>
+    <table class="when-grid" role="grid" aria-labelledby="when-month">
+      <thead><tr>${weekdays.map((w) => `<th scope="col" abbr="${w}"><span aria-hidden="true">${w[0]}</span><span class="sr-only">${w}</span></th>`).join('')}</tr></thead>
+      <tbody id="when-days"></tbody>
+    </table>
+    <div class="when-time"><div class="when-time-title" id="when-time-title">Time</div>
+      <div class="when-time-controls" role="group" aria-labelledby="when-time-title">
+        <div><label for="when-hour">Hour</label><select id="when-hour">${Array.from({ length: 12 }, (_, n) => `<option value="${n + 1}">${n + 1}</option>`).join('')}</select></div>
+        <div><label for="when-minute">Minute</label><select id="when-minute">${minutes.map((m) => `<option value="${m}">${pad(m)}</option>`).join('')}</select></div>
+        <div><div class="when-period-label" id="when-period-label">AM / PM</div>
+          <div class="when-period" role="group" aria-labelledby="when-period-label"><button type="button" data-period="AM" aria-pressed="false">AM</button><button type="button" data-period="PM" aria-pressed="false">PM</button></div></div>
+      </div>
+      <p class="when-status" id="when-status" role="status" aria-live="polite"></p>
+    </div>
+    <div class="when-actions"><button type="button" class="when-clear" id="when-clear">Clear</button>
+      <div><button type="button" class="btn ghost sm" id="when-cancel">Cancel</button><button type="button" class="btn caramel sm" id="when-done">Done</button></div></div>`;
+
+  const renderDays = (moveFocus = false) => {
+    const { min, max } = limits();
+    const first = parse(view); first.setDate(1);
+    const y = first.getFullYear(), m = first.getMonth();
+    const start = addDays(key(first), -first.getDay());
+    const weeks = Math.ceil((first.getDay() + new Date(y, m + 1, 0, 12).getDate()) / 7);
+    const title = first.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+    if ($('#when-month').textContent !== title) $('#when-month').textContent = title;
+    const inView = (s) => s && s.slice(0, 7) === key(first).slice(0, 7);
+    if (!inView(focused) || focused < min || focused > max) {
+      focused = clamp(inView(day) ? day : inView(min) ? min : key(first));
+    }
+    $('#when-prev').setAttribute('aria-disabled', String(key(first).slice(0, 7) <= min.slice(0, 7)));
+    $('#when-next').setAttribute('aria-disabled', String(key(first).slice(0, 7) >= max.slice(0, 7)));
+    let html = '';
+    for (let w = 0; w < weeks; w++) {
+      html += '<tr>';
+      for (let n = 0; n < 7; n++) {
+        const s = addDays(start, w * 7 + n), d = parse(s);
+        if (!inView(s)) { html += `<td class="when-outside" aria-hidden="true">${d.getDate()}</td>`; continue; }
+        const off = s < min || s > max;
+        const label = d.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }) + (s === min ? ', today' : '');
+        html += `<td role="gridcell" aria-selected="${s === day}"><button type="button" class="when-day" data-day="${s}" aria-label="${label}" ${s === min ? 'aria-current="date"' : ''} tabindex="${s === focused && !off ? 0 : -1}" ${off ? 'disabled' : ''}>${d.getDate()}</button></td>`;
+      }
+      html += '</tr>';
+    }
+    $('#when-days').innerHTML = html;
+    if (moveFocus) panel.querySelector(`[data-day="${focused}"]`)?.focus();
+  };
+  const renderTime = () => {
+    $('#when-hour').value = String(hour % 12 || 12);
+    $('#when-minute').value = String(minute);
+    panel.querySelectorAll('[data-period]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.period === (hour < 12 ? 'AM' : 'PM'))));
+    const err = problem();
+    const status = $('#when-status');
+    status.textContent = err || (day ? format(value()) : 'Choose a day for your meetup.');
+    status.classList.toggle('when-invalid', !!err);
+    $('#when-done').setAttribute('aria-disabled', String(!!err));
+  };
+  const commit = () => {
+    const v = value();
+    if (input.value !== v) {
+      input.value = v;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    summary(); renderTime();
+  };
+  const close = (cancel = false) => {
+    if (cancel) { input.value = original; summary(); }
+    panel.hidden = true;
+    field.classList.remove('is-open');
+    toggle.setAttribute('aria-expanded', 'false');
+    toggle.focus();
+  };
+  const open = () => {
+    original = input.value;
+    day = original.slice(0, 10);
+    if (original) { hour = Number(original.slice(11, 13)); minute = Number(original.slice(14, 16)); }
+    view = focused = clamp(day || key(new Date()));
+    panel.hidden = false;
+    field.classList.add('is-open');
+    toggle.setAttribute('aria-expanded', 'true');
+    renderDays(); renderTime();
+    panel.querySelector(`[data-day="${focused}"]`)?.focus();
+  };
+  const changeMonth = (n) => {
+    const target = addMonths(view.slice(0, 7) + '-01', n);
+    const { min, max } = limits();
+    if (target.slice(0, 7) < min.slice(0, 7) || target.slice(0, 7) > max.slice(0, 7)) return;
+    view = target; focused = '';
+    renderDays();
+  };
+  toggle.onclick = () => { if (panel.hidden) open(); else close(); };
+  $('#when-prev').onclick = () => changeMonth(-1);
+  $('#when-next').onclick = () => changeMonth(1);
+  $('#when-days').onclick = (e) => {
+    const b = e.target.closest('[data-day]');
+    if (!b || b.disabled) return;
+    const { min, max } = limits();
+    if (b.dataset.day < min || b.dataset.day > max) { renderDays(); return; }
+    day = focused = b.dataset.day;
+    commit(); renderDays(true);
+  };
+  $('#when-days').onkeydown = (e) => {
+    const b = e.target.closest('[data-day]');
+    if (!b || e.altKey || e.ctrlKey || e.metaKey) return;
+    const s = b.dataset.day, wd = parse(s).getDay();
+    let target;
+    switch (e.key) {
+      case 'ArrowLeft': target = addDays(s, -1); break;
+      case 'ArrowRight': target = addDays(s, 1); break;
+      case 'ArrowUp': target = addDays(s, -7); break;
+      case 'ArrowDown': target = addDays(s, 7); break;
+      case 'Home': target = addDays(s, -wd); break;
+      case 'End': target = addDays(s, 6 - wd); break;
+      case 'PageUp': target = addMonths(s, e.shiftKey ? -12 : -1); break;
+      case 'PageDown': target = addMonths(s, e.shiftKey ? 12 : 1); break;
+      default: return;
+    }
+    e.preventDefault();
+    focused = view = clamp(target);
+    renderDays(true);
+  };
+  $('#when-hour').onchange = (e) => { hour = (Number(e.target.value) % 12) + (hour >= 12 ? 12 : 0); commit(); };
+  $('#when-minute').onchange = (e) => { minute = Number(e.target.value); commit(); };
+  panel.querySelectorAll('[data-period]').forEach((b) => {
+    b.onclick = () => { hour = (hour % 12) + (b.dataset.period === 'PM' ? 12 : 0); commit(); };
+  });
+  $('#when-clear').onclick = () => { day = ''; commit(); renderDays(true); };
+  $('#when-cancel').onclick = () => close(true);
+  $('#when-done').onclick = () => { renderTime(); if (!problem()) close(); };
+  field.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !panel.hidden) {
+      e.preventDefault(); e.stopPropagation(); close(true);
+    }
+  });
+
+  // Horizontal swipes change the month on touch screens.
+  let touch = null;
+  const grid = $('.when-grid', panel);
+  grid.addEventListener('touchstart', (e) => {
+    touch = e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null;
+  }, { passive: true });
+  grid.addEventListener('touchend', (e) => {
+    if (!touch) return;
+    const dx = e.changedTouches[0].clientX - touch.x, dy = e.changedTouches[0].clientY - touch.y;
+    touch = null;
+    if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) changeMonth(dx < 0 ? 1 : -1);
+  }, { passive: true });
+}
+
 // ---------- New meetup ----------
 // The host picks the café on a Leaflet + OpenStreetMap map: search by name/address, tap a café, or tap/drag a pin.
 // The dashed circle is the meetup's match radius around the café.
@@ -485,11 +686,12 @@ async function newMeetup() {
      <div class="radius-box">${rangeField('radius', RADIUS_MAX, 'Invite people within __')}
        <p class="small muted" id="radiusHint" style="margin:6px 0 0"></p></div></div>
    <div class="card"><h3>3 · When &amp; details</h3><div class="grid two">
-     <div class="field"><label for="when">Date &amp; time</label><input id="when" type="datetime-local" value="${local}"></div>
+     ${whenField(local)}
      <div class="field"><label for="max">Group size (including you)</label><select id="max">${[2, 3, 4, 5, 6].map((n) => `<option value="${n}" ${n === 4 ? 'selected' : ''}>${n} people</option>`).join('')}</select>
        <p class="small muted" style="margin:6px 0 0">CoffeeBuds groups stay small: 2 to 6 people, counting you.</p></div></div>
      <div class="field"><label for="note">Note (optional)</label><textarea id="note" rows="3" maxlength="500" placeholder="I'll grab a table by the window — beginners welcome!"></textarea></div>
      <button class="btn caramel" type="submit">Send invites</button></div>${SAFETY}</form>`;
+  bindWhen();
   const radius = bindRange('radius', (v) => { $('#radiusHead').textContent = miles(v); circle?.setRadius(v * MI_M);
     $('#radiusHint').textContent = `Only people whose ZIP code area is within ${miles(v)} of the café (and who allow that distance) will be invited.`; });
   const hint = () => ($('#hint').textContent = role === 'learn' ? 'Invites go to nearby people who can share this topic.' : 'Invites go to nearby people who want to learn this topic.');
@@ -630,7 +832,7 @@ async function editMeetup(id) {
   <div class="pagehead" style="margin-top:12px"><h1>Edit meetup</h1><p class="muted" style="margin:-6px 0 0">People you invited or who joined get a notification when something changes.</p></div>
   <form id="ef" class="card stack" novalidate><div id="err"></div>
     <div class="field"><label for="topic">Topic</label><input id="topic" maxlength="60" value="${esc(i.topic_label)}"></div>
-    <div class="grid two"><div class="field"><label for="when">Date &amp; time</label><input id="when" type="datetime-local" value="${local}"></div>
+    <div class="grid two">${whenField(local)}
       <div class="field"><label for="max">Group size (including you)</label><select id="max">${sizes.map((n) => `<option value="${n}" ${n === size ? 'selected' : ''}>${n} people</option>`).join('')}</select>
       <p class="small muted" style="margin:6px 0 0">${joined} going so far, counting you.</p></div></div>
     <div class="field"><label for="note">Note (optional)</label><textarea id="note" rows="3" maxlength="500">${esc(i.note || '')}</textarea></div>
@@ -640,6 +842,7 @@ async function editMeetup(id) {
       <div class="shoplist" id="shoplist" hidden></div></div>
     <div class="row" style="gap:8px"><button class="btn caramel" type="submit">Save changes</button><a class="btn ghost" href="#/invite/${i.id}">Cancel</a></div>
   </form>`;
+  bindWhen();
   const drawShop = () => { $('#chosen').innerHTML = `<div class="chosen-name">☕ ${esc(shop.name)}</div><div class="small muted">${esc(shop.address || '')}</div>`; };
   $('#cgo').onclick = async () => {
     const q = $('#cq').value.trim(); if (q.length < 3) return toast('Type a café name or address (3+ characters).');

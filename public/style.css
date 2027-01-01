@@ -400,3 +400,60 @@ input.range:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 5px rgba(156,12
 }
 /* Grid children may otherwise force the column wider than the screen (profile at 320px) */
 .grid > *{min-width:0}
+
+/* Meetup month calendar and time picker */
+.when-field{min-width:0}
+.when-field.is-open{grid-column:1 / -1}
+.when-toggle{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;min-height:49px;padding:12px 14px;background:#fff;border:1px solid var(--line2);border-radius:var(--r-sm);color:var(--ink);font:400 15px/1.4 var(--sans);text-align:left;cursor:pointer}
+.when-toggle:hover{border-color:var(--ink3)}
+.when-toggle[aria-expanded="true"]{border-color:var(--brass)}
+.when-toggle svg{flex:none;color:var(--brass2)}
+.when-picker{display:block;width:100%;max-width:560px;margin-top:10px;padding:16px;background:var(--paper);border:1px solid var(--line);border-radius:var(--r);font-family:var(--sans)}
+.when-picker[hidden]{display:none}
+.when-head{display:grid;grid-template-columns:44px minmax(0,1fr) 44px;align-items:center;gap:4px;margin-bottom:12px}
+.when-month{text-align:center;font:500 28px/1.1 var(--serif);color:var(--ink);overflow-wrap:anywhere}
+.when-picker button{font-family:var(--sans);cursor:pointer}
+.when-nav{width:44px;height:44px;padding:0;border:1px solid var(--line);border-radius:50%;background:transparent;color:var(--ink);font-size:28px!important;line-height:1}
+.when-nav:hover:not([aria-disabled="true"]){background:var(--sand)}
+.when-picker [aria-disabled="true"]{opacity:.35;cursor:default}
+.when-grid{position:relative;width:100%;table-layout:fixed;border-collapse:collapse;touch-action:pan-y;font-variant-numeric:tabular-nums}
+.when-grid th{position:relative;padding:6px 0;color:var(--ink2);font:500 12px/1.4 var(--sans);text-align:center}
+.when-grid td{height:50px;padding:3px 0;text-align:center;border-top:1px solid var(--line);vertical-align:middle}
+.when-day{display:inline-flex;align-items:center;justify-content:center;width:100%;max-width:42px;height:42px;padding:0;border:1px solid transparent;border-radius:var(--r);background:transparent;color:var(--ink);font-size:15px;font-weight:500;line-height:1;scroll-margin:90px 0 110px}
+.when-day:hover:not(:disabled){background:var(--sand)}
+.when-day[aria-current="date"]{background:var(--sage-soft);color:var(--sage);border-color:var(--sage);font-weight:700}
+.when-grid td[aria-selected="true"] .when-day{background:var(--brass2);border-color:var(--brass2);color:#fff;font-weight:600}
+.when-picker .when-day:disabled{color:var(--ink3);opacity:.45;cursor:default;background:transparent}
+.when-grid .when-outside{color:var(--ink3);opacity:.5;font-size:15px}
+.when-time{margin-top:8px;padding-top:16px;border-top:1px solid var(--line2)}
+.when-time-title{font:500 24px/1.1 var(--serif);color:var(--ink);margin-bottom:12px}
+.when-time-controls{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.when-time-controls>div{min-width:0}
+.when-time-controls label,.when-period-label{font:500 11px/1.4 var(--sans);letter-spacing:.08em;text-transform:uppercase;color:var(--ink2);margin:0 0 6px}
+.when-time-controls select{min-height:46px;padding:8px 28px 8px 10px;background-position:right 9px center}
+.when-period{display:flex;border:1px solid var(--line2);border-radius:var(--r-sm);overflow:hidden;min-height:46px;background:#fff}
+.when-period button{flex:1;min-width:0;padding:4px 0;border:0;background:transparent;color:var(--ink);font-size:14px}
+.when-period button+button{border-left:1px solid var(--line)}
+.when-period button[aria-pressed="true"]{background:var(--sand);color:var(--ink);font-weight:700;box-shadow:inset 0 -2px 0 var(--brass)}
+.when-status{margin:12px 0 0;color:var(--ink2);font-size:13px;line-height:1.5}
+.when-status.when-invalid{color:var(--brick)}
+.when-actions{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
+.when-actions>div{display:flex;gap:6px}
+.when-actions .btn{font:500 13px/1 var(--sans);letter-spacing:0;text-transform:none;min-height:42px;padding:8px 12px}
+.when-clear{min-height:42px;padding:8px 4px;border:0;background:transparent;color:var(--ink2);font-size:13px;text-decoration:underline;text-underline-offset:3px}
+.when-field :focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+.when-field .when-day:focus-visible,.when-field .when-period button:focus-visible{outline-offset:-4px}
+.when-field .when-grid td[aria-selected="true"] .when-day:focus-visible{outline-color:#fff}
+@media(max-width:760px){
+  .when-picker{padding:12px 8px}
+  .when-time{padding-left:4px;padding-right:4px}
+  .when-actions{padding-left:4px;padding-right:4px}
+  .when-time-controls select{font-size:16px}
+}
+@media(max-width:360px){
+  .when-picker{padding:10px 4px}
+  .when-month{font-size:25px}
+  .when-grid td{height:46px}
+  .when-day{height:40px;font-size:14px}
+}
+@media(min-width:761px){.when-field.is-open .when-toggle{max-width:560px}}
